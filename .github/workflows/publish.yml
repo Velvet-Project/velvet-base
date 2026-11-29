@@ -1,0 +1,197 @@
+name: Publish
+
+on:
+  push:
+    branches:
+      - main
+    # The image's inputs only.
+    paths:
+      - Dockerfile
+      - LICENSE
+      - .trivyignore.yaml
+      - media/**
+      - scripts/build-intel-media.sh
+      - scripts/runtime-rootfs.sh
+      - scripts/scan.sh
+      - scripts/trivy.sh
+      - .github/workflows/publish.yml
+  # Weekly, for Debian's security fixes to the copied GPU packages.
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One publish at a time, so two runs on one day get distinct tags.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  REPOSITORY: ghcr.io/velvet-project/velvet-base
+
+# Every step that builds, scans or pushes runs in a pinned Debian container; the Ubuntu host only
+# checks out, caches and runs the Docker daemon. Only the push job may write packages, with the
+# workflow's own token.
+jobs:
+  tag:
+    # The immutable tag: the UTC date (YYYY.MM.DD), with .N for a later publish the same day.
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+    container:
+      image: debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Install the job's Debian tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates skopeo
+      - name: Pick the next free tag
+        id: tag
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          auth="$RUNNER_TEMP/registry-auth.json"
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --authfile "$auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          day=$(date -u +%Y.%m.%d)
+          version=$day n=0
+          while skopeo inspect --raw --authfile "$auth" "docker://$REPOSITORY:$version" >/dev/null 2>&1; do
+            n=$((n + 1))
+            version=$day.$n
+          done
+          rm -f "$auth"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    # Once per architecture on its native runner: the build runs the closure check, the media
+    # contract and the encoder smoke, then the vulnerability gate scans the exported archive.
+    needs: tag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.tag.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Point temporary files at the job container
+        # runner.temp is the host's path; RUNNER_TEMP is the job container's.
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install the job's Debian tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git docker-cli docker-buildx
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.38.2
+          driver-opts: image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+      - name: Build the base image with provenance and SBOM
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=oci,dest=${{ env.TMPDIR }}/velvet-base-${{ matrix.arch }}.oci.tar
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ github.sha }}
+            BUILT_AT=1970-01-01T00:00:00Z
+            SOURCE_DATE_EPOCH=0
+          cache-from: type=gha,scope=velvet-base-${{ matrix.arch }}
+          cache-to: type=gha,scope=velvet-base-${{ matrix.arch }},mode=max
+      - name: Vulnerability gate
+        # Fixable HIGH or CRITICAL findings in the image or the Intel stack's SBOM block the push.
+        run: sh scripts/scan.sh "$RUNNER_TEMP/velvet-base-$ARCH.oci.tar"
+      - name: Record what was scanned
+        run: cd "$RUNNER_TEMP" && sha256sum "velvet-base-$ARCH.oci.tar" > "velvet-base-$ARCH.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: velvet-base-${{ matrix.arch }}
+          path: |
+            ${{ env.TMPDIR }}/velvet-base-${{ matrix.arch }}.oci.tar
+            ${{ env.TMPDIR }}/velvet-base-${{ matrix.arch }}.sha256
+          retention-days: 1
+          compression-level: 1
+
+  push:
+    # Only once both architectures built, passed their checks and the gate: pushes the scanned
+    # archives unchanged and merges them into one index, tagged with the version and latest.
+    needs: [tag, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    container:
+      image: debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.tag.outputs.version }}
+    steps:
+      - name: Point temporary files at the job container
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install the job's Debian tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates jq skopeo docker-cli docker-buildx
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: velvet-base-*
+          merge-multiple: true
+          path: ${{ env.TMPDIR }}/archives
+      - name: Check every archive is the one the gate scanned, for its architecture
+        run: |
+          cd "$RUNNER_TEMP/archives"
+          for arch in amd64 arm64; do
+            sha256sum --check --strict "velvet-base-$arch.sha256"
+            tar -xOf "velvet-base-$arch.oci.tar" index.json | jq -e --arg arch "$arch" \
+              '[.manifests[] | select(.platform.architecture == $arch and .platform.os == "linux")] | length == 1' >/dev/null
+          done
+      - name: Push the images and their multi-architecture index
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/archives"
+          auth="$RUNNER_TEMP/registry-auth.json"
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --authfile "$auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          mkdir -p "$DOCKER_CONFIG" && cp "$auth" "$DOCKER_CONFIG/config.json"
+          for arch in amd64 arm64; do
+            # --all --preserve-digests: the image, its SBOM and provenance attestation, byte for byte.
+            skopeo copy --all --preserve-digests --authfile "$auth" \
+              "oci-archive:velvet-base-$arch.oci.tar" "docker://$REPOSITORY:$VERSION-$arch"
+          done
+          docker buildx imagetools create --tag "$REPOSITORY:$VERSION" --tag "$REPOSITORY:latest" \
+            "$REPOSITORY:$VERSION-amd64" "$REPOSITORY:$VERSION-arm64"
+          skopeo inspect --raw --authfile "$auth" "docker://$REPOSITORY:$VERSION" > "$RUNNER_TEMP/index.json"
+          jq -e '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | sort == ["amd64", "arm64"]' \
+            "$RUNNER_TEMP/index.json" >/dev/null
+          jq -e '[.manifests[] | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest")] | length == 2' \
+            "$RUNNER_TEMP/index.json" >/dev/null
+          digest=sha256:$(sha256sum < "$RUNNER_TEMP/index.json" | cut -d' ' -f1)
+          rm -rf "$auth" "$DOCKER_CONFIG"
+          {
+            echo "Published \`$REPOSITORY:$VERSION@$digest\` (also \`latest\`)."
+            echo
+            echo "Pin it in the server's \`apps/server/Dockerfile\` and \`scripts/deps/third-party-images.txt\`."
+          } >> "$GITHUB_STEP_SUMMARY"

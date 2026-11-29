@@ -1,0 +1,11 @@
+# Exceptions to the publish vulnerability gate (scripts/scan.sh). Each entry names one CVE or
+# GHSA, says why it cannot be fixed yet and why it does not reach Velvet, and expires within 60
+# days; the gate fails on an entry without all three, and Trivy reports it again once it expires.
+vulnerabilities:
+  - id: CVE-2026-6653
+    expired_at: 2026-12-18
+    statement: >-
+      libxml2 denial of service. Debian trixie has no fixed libxml2 yet (status: affected). The
+      package is in the image only as a dependency of libllvm19, which mesa-va-drivers needs for
+      AMD VAAPI; Mesa uses LLVM to compile GPU shaders and never parses XML with it, and Velvet
+      passes no XML to it. Remove this entry once Debian ships a fixed libxml2.
