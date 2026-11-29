@@ -9,8 +9,8 @@ import (
 )
 
 // The CycloneDX inventory of the source-built Intel stack. Its components are not
-// Debian packages or language artifacts, so Trivy's image scan cannot see them; the release gate
-// scans this file instead (scripts/deps/trivy-scan.sh), and the image ships it beside the lock at
+// Debian packages or language artifacts, so Trivy's image scan cannot see them; the publish gate
+// (scripts/scan.sh) scans this file instead, and the image ships it beside the lock at
 // /usr/share/velvet/intel-media-stack.cdx.json.
 const intelMediaSBOMPath = "../media/intel-media-stack.cdx.json"
 

@@ -66,7 +66,7 @@ func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 
 	script := string(mustRead(t, "../scripts/runtime-rootfs.sh"))
 	for _, required := range []string{
-		// The closure: the image's own dynamic linker on every ELF file in it.
+		// The closure: the image's own dynamic linker on every dynamic ELF file in it.
 		`listing=$(chroot "$rootfs" "/$loader" --list "$path" 2>&1) || status=$?`,
 		`0:*"not found"* | 0:*"cannot open"* | 0:*"error while loading"* | [1-9]*)`,
 		`[ "$checked" -gt 0 ] || { echo "$0: no dynamic ELF file was checked" >&2; exit 1; }`,

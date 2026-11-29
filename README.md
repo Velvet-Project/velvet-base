@@ -35,7 +35,7 @@ with its lock and CycloneDX SBOM in `/usr/share/velvet/`. arm64 adds V4L2 M2M en
 NVIDIA's CUDA, NVDEC and NVENC libraries and AMD's AMF runtime come from the host's driver at run
 time; none of them ship here.
 
-The build checks the result from a Debian stage: every ELF file loads through the image's own
+The build checks the result from a Debian stage: every dynamic ELF file loads through the image's own
 dynamic linker, the image holds no shell or package manager, every copied package carries its
 notice, and the image's FFmpeg (run as user 65532) matches the lock, has no nonfree parts, offers
 every codec, filter and hardware path Velvet uses, and encodes and reads back an H.264 file.
@@ -50,7 +50,8 @@ and provenance attestations:
 
 It publishes when the image's inputs change on `main`, weekly for Debian's security fixes, and on
 demand. A fixable HIGH or CRITICAL vulnerability in the image or the Intel stack's SBOM blocks it
-(`scripts/scan.sh`, exceptions in `.trivyignore.yaml`).
+(`scripts/scan.sh`, exceptions in `.trivyignore.yaml`). The pinned Trivy cannot match advisories to
+the SBOM yet, so check Intel's advisories by hand at each update.
 
 The Velvet server never uses `latest`: `apps/server/Dockerfile` pins a dated tag by its index
 digest, and its build fails unless the base's `/usr/share/velvet/ffmpeg.lock.json` matches the

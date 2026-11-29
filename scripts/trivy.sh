@@ -6,7 +6,7 @@
 # CI runs this inside its digest-pinned Debian job containers (the owner
 # rule: our checks run on Debian; Trivy's own image is Alpine). The binary is
 # Trivy 0.69.3's Linux release, fetched once into the cache directory
-# (VELVET_TRIVY_CACHE, default ~/.cache/velvet/trivy-0.69.3) and used only if
+# (VELVET_TRIVY_CACHE, default ${XDG_CACHE_HOME:-~/.cache}/velvet/trivy-0.69.3) and used only if
 # its archive matches the release's checksums.txt. To scan a local image it
 # talks to the Docker engine through its socket, as the image did. The
 # vulnerability database is not pinned: Trivy fetches the current one each run,

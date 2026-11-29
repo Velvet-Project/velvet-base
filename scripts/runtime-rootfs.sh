@@ -26,7 +26,7 @@
 # It rebuilds the dynamic linker's cache for the copied libraries (written to
 # <out>/etc/ld.so.cache, which the image ships, so the image is the root
 # filesystem checked here), then runs the image's own dynamic linker in a
-# chroot on every ELF file in it and fails on any library or symbol version it
+# chroot on every dynamic ELF file in it and fails on any library or symbol version it
 # cannot find. It also fails if the image holds a shell, apt, dpkg or busybox,
 # or a recorded package without its copyright notice.
 set -eu
@@ -236,13 +236,12 @@ check() {
 	report=$out/usr/share/velvet/runtime-closure.txt
 	: >"$report"
 	checked=0
-	# Every ELF file in the image, through the image's own dynamic linker.
+	# Every dynamic ELF file in the image, through the image's own dynamic linker.
 	find "$rootfs" -xdev -type f ! -path "$rootfs/proc/*" ! -path "$rootfs/sys/*" ! -path "$rootfs/dev/*" | sort >"$out/files"
 	while IFS= read -r file; do
 		is_elf "$file" || continue
 		path=${file#"$rootfs"}
-		# A static program (FFmpeg links glibc, the Go binaries nothing) has
-		# no dynamic segment; the loader cannot list itself.
+		# A static program has no dynamic segment; the loader cannot list itself.
 		if ! readelf --program-headers --wide "$file" | grep -q -E '^ +DYNAMIC '; then
 			echo "static $path" >>"$report"
 			continue
@@ -263,8 +262,8 @@ check() {
 	rm "$out/files"
 	[ "$checked" -gt 0 ] || { echo "$0: no dynamic ELF file was checked" >&2; exit 1; }
 
-	# Libraries FFmpeg's static libva and oneVPL dispatcher open by path or name,
-	# each through LIBVA_DRIVERS_PATH (/opt/velvet-media/dri).
+	# The VA-API drivers FFmpeg's static libva opens through LIBVA_DRIVERS_PATH.
+	# The oneVPL runtime has its own lookup, checked below.
 	for driver in radeonsi_drv_video.so nouveau_drv_video.so virtio_gpu_drv_video.so; do
 		[ -f "$rootfs/usr/lib/$triplet/dri/$driver" ] || { echo "$0: the image has no $driver" >&2; failed=1; }
 		[ "$(readlink "$rootfs$built/dri/$driver")" = "/usr/lib/$triplet/dri/$driver" ] ||

@@ -31,7 +31,7 @@
 #
 # Every component is compiled with Debian's hardening flags and the build fails
 # unless they took effect: each compile command carries _FORTIFY_SOURCE at
-# Debian's level, optimization and a stack protector, and each shipped library
+# Debian's level, optimization and a strong or all stack protector, and each shipped library
 # is linked with full RELRO (GNU_RELRO and BIND_NOW), imports glibc's fortified
 # functions and carries no debug information or symbol table.
 #
@@ -154,7 +154,7 @@ check_fortify_imports() {
 # and C++ compile command the build ran (compile_commands.json, which CMake
 # writes with CMAKE_EXPORT_COMPILE_COMMANDS and Meson always writes) must end
 # up with _FORTIFY_SOURCE at <level>, an optimization level above -O0 (fortify
-# needs one) and a stack protector. "End up" means the last definition and the
+# needs one) and a strong or all stack protector. "End up" means the last definition and the
 # last -O and -fstack-protector option on the line win, as they do for the
 # compiler: a project adding its own -D_FORTIFY_SOURCE=2 after Debian's flags
 # would fail here.

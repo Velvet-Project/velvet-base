@@ -136,7 +136,7 @@ COPY LICENSE /usr/share/licenses/velvet-base/AGPL-3.0-only.txt
 
 # Checks the root filesystem from outside, since it has no shell: Debian holds it at /rootfs and runs
 # its binaries in a chroot. scripts/runtime-rootfs.sh check builds the linker cache the image ships,
-# runs the image's own dynamic linker on every ELF file in it (failing on any library or symbol
+# runs the image's own dynamic linker on every dynamic ELF file in it (failing on any library or symbol
 # version it cannot find) and fails on a shell, apt or dpkg, or a package without its notice.
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS base-check
 ARG TARGETARCH

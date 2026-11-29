@@ -1,7 +1,8 @@
 #!/bin/sh
 # The publish vulnerability gate: fails on any fixable HIGH or CRITICAL vulnerability in the base
 # image or in the Intel media stack's SBOM (its libraries are neither Debian packages nor language
-# artifacts, so the image scan cannot see them), with the exceptions in .trivyignore.yaml.
+# artifacts, so the image scan cannot see them), with the exceptions in .trivyignore.yaml. The
+# pinned Trivy cannot match advisories to the SBOM's pkg:github purls yet.
 #
 #   scripts/scan.sh <image archive>
 #

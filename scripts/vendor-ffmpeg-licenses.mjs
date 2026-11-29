@@ -295,8 +295,8 @@ const crateFiles = async (library) => {
     }
   }
   if (files.length === 0) {
-    // A .crate without license files records the commit it was packaged from: read the license
-    // files of its repository at that commit (beside the crate's path, else at the root).
+    // If Cargo recorded the commit the .crate was packaged from, read the license files of its
+    // repository at that commit (beside the crate's path, else at the root).
     const vcs = byPath.get('.cargo_vcs_info.json');
     const manifest = byPath.get('Cargo.toml')?.toString('utf8') ?? '';
     const repository = /^repository\s*=\s*"([^"]+)"/m.exec(manifest)?.[1];

@@ -94,7 +94,8 @@ fortify level would override whatever Debian sets, so with the option off Debian
 
 The build fails unless the flags took effect:
 - **Compile commands.** Every C and C++ compile command (`compile_commands.json`) must end with
-  `_FORTIFY_SOURCE` at Debian's level, an optimization level above `-O0` and a stack protector.
+  `_FORTIFY_SOURCE` at Debian's level, an optimization level above `-O0` and
+  `-fstack-protector-strong` or `-fstack-protector-all`.
   "End with" means the last definition wins, as it does for the compiler. This is the main
   signal, because it reads the compiler's own command line.
 - **RELRO.** Every shipped library has a `GNU_RELRO` segment and is `BIND_NOW` (`readelf`).
@@ -105,9 +106,8 @@ The build fails unless the flags took effect:
 - **Stripping.** No shipped library keeps debug sections or a symbol table.
 
 gmmlib's CMake (`Source/GmmLib/Linux.cmake`) adds a plain `-fstack-protector` after Debian's flags,
-and no option turns it off, so gmmlib gets the weaker protector. The check accepts any enabled stack
-protector. Restoring `-strong` for gmmlib would mean patching upstream's CMake, which this build
-does not do.
+and no option turns it off. The build rewrites its two exact `-fstack-protector` lines to
+`-fstack-protector-strong` and fails if upstream moves them.
 
 ## Vulnerability tracking (SBOM)
 
