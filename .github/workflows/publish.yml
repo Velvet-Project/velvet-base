@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-    # The image's inputs only.
     paths:
       - Dockerfile
       - LICENSE
@@ -31,12 +30,11 @@ concurrency:
 env:
   REPOSITORY: ghcr.io/velvet-project/velvet-base
 
-# Every step that builds, scans or pushes runs in a pinned Debian container; the Ubuntu host only
-# checks out, caches and runs the Docker daemon. Only the push job may write packages, with the
-# workflow's own token.
+# Every step that builds, scans or pushes runs in a pinned Debian container. Only the push job may
+# write packages, with the workflow's own token.
 jobs:
   tag:
-    # The immutable tag: the UTC date (YYYY.MM.DD), with .N for a later publish the same day.
+    # Immutable UTC date tag, with .N for a later publish the same day.
     runs-on: ubuntu-latest
     permissions:
       packages: read
@@ -69,8 +67,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
-    # Once per architecture on its native runner: the build runs the closure check, the media
-    # contract and the encoder smoke, then the vulnerability gate scans the exported archive.
+    # Per architecture on its native runner: build (with base-check), then scan the exported archive.
     needs: tag
     strategy:
       fail-fast: false
@@ -119,7 +116,6 @@ jobs:
           cache-from: type=gha,scope=velvet-base-${{ matrix.arch }}
           cache-to: type=gha,scope=velvet-base-${{ matrix.arch }},mode=max
       - name: Vulnerability gate
-        # Fixable HIGH or CRITICAL findings in the image or the Intel stack's SBOM block the push.
         run: sh scripts/scan.sh "$RUNNER_TEMP/velvet-base-$ARCH.oci.tar"
       - name: Record what was scanned
         run: cd "$RUNNER_TEMP" && sha256sum "velvet-base-$ARCH.oci.tar" > "velvet-base-$ARCH.sha256"
@@ -133,8 +129,7 @@ jobs:
           compression-level: 1
 
   push:
-    # Only once both architectures built, passed their checks and the gate: pushes the scanned
-    # archives unchanged and merges them into one index, tagged with the version and latest.
+    # After both architectures pass: push the scanned archives unchanged and merge them into one index.
     needs: [tag, build]
     runs-on: ubuntu-latest
     permissions:
@@ -181,7 +176,7 @@ jobs:
           export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
           mkdir -p "$DOCKER_CONFIG" && cp "$auth" "$DOCKER_CONFIG/config.json"
           for arch in amd64 arm64; do
-            # --all --preserve-digests: the image, its SBOM and provenance attestation, byte for byte.
+            # Keeps the scanned image and its attestations byte for byte.
             skopeo copy --all --preserve-digests --authfile "$auth" \
               "oci-archive:velvet-base-$arch.oci.tar" "docker://$REPOSITORY:$VERSION-$arch"
           done

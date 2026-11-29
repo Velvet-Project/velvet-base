@@ -86,10 +86,8 @@ type intelMediaSBOMLock struct {
 	} `json:"components"`
 }
 
-// intelMediaSBOM is the SBOM the lock implies, byte for byte: no timestamp or serial number, so
-// the same lock always gives the same file. Each component is identified by its GitHub purl at the
-// pinned tag, with the commit in its pedigree and the archive SHA-256 on its distribution
-// reference (the hash is of the source archive the image builds from, not of a shipped binary).
+// intelMediaSBOM is the SBOM the lock implies, with no timestamp or serial number so it regenerates
+// byte for byte. Distribution hashes are of the source archives, not shipped binaries.
 func intelMediaSBOM(t *testing.T) []byte {
 	t.Helper()
 	var lock intelMediaSBOMLock
@@ -143,9 +141,7 @@ func intelMediaSBOM(t *testing.T) []byte {
 	return out.Bytes()
 }
 
-// The committed SBOM is exactly what the lock implies; VELVET_UPDATE_INTEL_MEDIA_SBOM=1 rewrites it
-// after a lock change. build-intel-media.sh checks the same agreement in the image build, and the
-// image ships it.
+// VELVET_UPDATE_INTEL_MEDIA_SBOM=1 rewrites the SBOM after a lock change.
 func TestIntelMediaSBOMMatchesTheLock(t *testing.T) {
 	want := intelMediaSBOM(t)
 	if os.Getenv("VELVET_UPDATE_INTEL_MEDIA_SBOM") == "1" {
@@ -189,7 +185,7 @@ func TestIntelMediaSBOMMatchesTheLock(t *testing.T) {
 		t.Error("runtime-rootfs.sh check does not require the SBOM in the image")
 	}
 
-	// The publish gate scans it with the same rule and exceptions as the image.
+	// The publish gate scans it with the image's rule and exceptions.
 	scan := string(mustRead(t, "../scripts/scan.sh"))
 	for _, text := range []string{
 		"sbom=media/intel-media-stack.cdx.json",

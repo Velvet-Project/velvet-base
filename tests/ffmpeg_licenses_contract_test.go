@@ -13,15 +13,9 @@ import (
 	"testing"
 )
 
-// The packaged FFmpeg ships the license texts and copyright notices of itself and of everything
-// its build puts in the binary: BSD, MIT, zlib and
-// Apache-2.0 require the texts with the binary, and GPL and LGPL their license texts. That covers
-// every lock entry whose code is linked or compiled in from headers, including the sub-dependencies
-// the recipes fetch themselves and the Rust crates rav1e and librsvg link. Build-only and unlinked
-// entries ship nothing. The texts are vendored at each entry's pinned revision (a crate from its
-// .crate file, pinned by SHA-256) by scripts/vendor-ffmpeg-licenses.mjs, keep their original paths,
-// are verified by the image build and installed read-only at
-// /usr/share/licenses/velvet-server/ffmpeg/<library>/.
+// BSD, MIT, zlib, Apache-2.0, GPL and LGPL require their texts with the binary, so the notices of
+// FFmpeg and of everything linked or compiled into it must ship (media/NOTICE.md). The pinned
+// notices, manifest and install path must agree.
 func TestEveryLinkedLibraryShipsItsLicenceTexts(t *testing.T) {
 	var lock struct {
 		Upstream struct {
@@ -130,7 +124,6 @@ func TestEveryLinkedLibraryShipsItsLicenceTexts(t *testing.T) {
 	if len(manifest.Missing) != 0 {
 		t.Errorf("libraries without license texts: %v", manifest.Missing)
 	}
-	// Nothing in the installed directory is outside the lock and the manifest.
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
@@ -150,7 +143,7 @@ func TestEveryLinkedLibraryShipsItsLicenceTexts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The image build verifies against SHA256SUMS; it must say exactly what the manifest says.
+	// The image build verifies SHA256SUMS, so it must match the manifest.
 	checksums, err := os.ReadFile(filepath.Join(root, "SHA256SUMS"))
 	if err != nil {
 		t.Fatal(err)

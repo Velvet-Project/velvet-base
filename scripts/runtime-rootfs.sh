@@ -1,48 +1,31 @@
 #!/bin/sh
-# Builds and checks the base image's root filesystem on a distroless base
-# (Dockerfile stages runtime-libraries and base-check).
+# Builds and checks the base image's root filesystem (Dockerfile stages runtime-libraries and
+# base-check). Both commands run in Debian trixie stages.
 #
 #   runtime-rootfs.sh collect <base-status.d> <out>
 #   runtime-rootfs.sh check <rootfs> <out>
 #
-# collect runs in a Debian trixie stage of the image's architecture. It
-# installs the GPU runtimes FFmpeg opens when a device is present, then copies
-# into <out> each Debian package those runtimes need that the distroless base
-# (whose package records are <base-status.d>) does not already ship: the
-# packages apt installed with them, and every package owning a library in
-# their shared-library closure. The runtimes built from source
-# (scripts/build-intel-media.sh) are already in the stage under
-# /opt/velvet-media; their ELF files' Debian closure is collected the same way,
-# and they are copied into the image by the Dockerfile, not here. A package is copied whole, less its
-# documentation, so data files no ELF header names (libdrm's amdgpu.ids,
-# Mesa's drirc.d) come along. With each it writes the package's copyright
-# notice under /usr/share/doc/<package>/, its dpkg record under
-# /var/lib/dpkg/status.d/ (as distroless records its own, so image scanners see
-# it) and a line in /usr/share/velvet/runtime-packages.txt. nice and ionice are
-# copied alone, without the rest of coreutils and util-linux: the server runs
-# software pHash frame grabs through them at idle priority.
+# collect installs the GPU runtimes and copies into <out> every Debian package they, or the
+# source-built Intel stack, need that the distroless base (<base-status.d>) lacks. Packages are
+# copied whole, less documentation, so data files no ELF header names (amdgpu.ids, drirc.d) ship
+# too. Each keeps its copyright notice, a dpkg record for scanners and a line in
+# /usr/share/velvet/runtime-packages.txt. nice and ionice are copied alone, for idle-priority
+# frame grabs.
 #
-# check runs in a Debian trixie stage holding the assembled image at <rootfs>.
-# It rebuilds the dynamic linker's cache for the copied libraries (written to
-# <out>/etc/ld.so.cache, which the image ships, so the image is the root
-# filesystem checked here), then runs the image's own dynamic linker in a
-# chroot on every dynamic ELF file in it and fails on any library or symbol version it
-# cannot find. It also fails if the image holds a shell, apt, dpkg or busybox,
-# or a recorded package without its copyright notice.
+# check builds the linker cache the image ships, runs the image's own linker in a chroot on every
+# dynamic ELF file, and fails on a missing library or symbol version, a shell, apt, dpkg or
+# busybox, or a package without its notice.
 set -eu
 export LC_ALL=C
 
 triplet=$(uname -m)-linux-gnu
 
-# Packages whose files the image needs from Debian, beyond the distroless base.
-# Intel's iHD driver, gmmlib, libva and VPL runtime are built from source on
-# amd64 instead; Debian's must never be installed next to them.
+# Mesa comes from Debian. Debian's Intel packages must never ship beside the source-built stack.
 case "${TARGETARCH:-}" in
 amd64) gpu="mesa-va-drivers" ;;
 arm64) gpu="mesa-va-drivers" ;;
 *) echo "$0: no GPU runtime list for TARGETARCH=${TARGETARCH:-}" >&2; exit 1 ;;
 esac
-# Built from source, never copied from Debian.
 debian_forbidden="intel-media-va-driver intel-media-va-driver-non-free libigdgmm12 libva2 libva-drm2 libmfx-gen1.2"
 built=/opt/velvet-media
 
@@ -50,14 +33,12 @@ is_elf() {
 	[ -f "$1" ] && [ ! -L "$1" ] && [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 7f454c46 ]
 }
 
-# The libraries the dynamic linker resolves for one ELF file, one per line.
 resolved_libraries() {
 	"/usr/lib/$triplet/$(basename "$loader")" --list "$1" 2>/dev/null |
 		awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }'
 }
 
-# The package that owns path, through its canonical /usr spelling or the
-# merged-/usr alias dpkg may have recorded.
+# The package owning path, under its canonical or merged-/usr spelling, as dpkg may record either.
 owner() {
 	canonical=$(readlink -f "$1")
 	for candidate in "$canonical" "${canonical#/usr}"; do
@@ -71,8 +52,7 @@ owner() {
 	return 1
 }
 
-# Copies one path, keeping a symlink as a symlink, below the canonical
-# spelling of its directory (merged /usr: /lib is /usr/lib).
+# Copies a path, keeping symlinks, under its directory's canonical spelling (/lib is /usr/lib).
 copy_path() {
 	directory=$(readlink -f "$(dirname "$1")")
 	mkdir -p "$out$directory"
@@ -83,7 +63,7 @@ collect() {
 	base_status=$1 out=$2
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update
-	# Debian fixes released since the pinned base image.
+	# Debian's fixes since the pinned base image.
 	apt-get upgrade -y --no-install-recommends
 	work=$(mktemp -d)
 	dpkg-query -W -f '${binary:Package}\n' | sort >"$work/before"
@@ -93,15 +73,12 @@ collect() {
 	dpkg-query -W -f '${binary:Package}\n' | sort >"$work/after"
 	loader=$(find "/usr/lib/$triplet" -maxdepth 1 -name 'ld-linux-*.so.*' | sort | sed -n 1p)
 
-	# The packages apt installed for the runtimes, and the owners of every
-	# library in the closure of their ELF files (a driver may be a link to
-	# another object) and of nice and ionice. The linker lists a file's whole
-	# closure, so libraries trixie-slim already had (libtinfo, liblzma) are found.
+	# What apt installed, plus the owners of every library the runtimes, nice and ionice load. The
+	# linker lists the whole closure, so libraries trixie-slim already had are found too.
 	comm -13 "$work/before" "$work/after" | sed 's/:.*//' >"$work/packages"
 	: >"$work/roots"
 	while IFS= read -r package; do
-		# Listed first: dash has no pipefail, so a failing dpkg-query piped
-		# into the loop would drop the package's files unseen.
+		# Listed to a file first: dash has no pipefail.
 		dpkg-query -L "$package" >"$work/files" || { echo "$0: cannot list $package" >&2; exit 1; }
 		while IFS= read -r path; do
 			target=$(readlink -f "$path") || continue
@@ -109,9 +86,7 @@ collect() {
 		done <"$work/files" >>"$work/roots"
 	done <"$work/packages"
 	[ -s "$work/roots" ] || { echo "$0: the GPU runtimes have no ELF files" >&2; exit 1; }
-	# The runtimes built from source, whose own libraries are not Debian's.
-	# (The list is written first: dash has no pipefail, so a find piped into
-	# the loop could fail unseen.)
+	# The source-built runtimes, listed to a file first for the same reason.
 	if [ -d "$built" ]; then
 		find "$built" -type f >"$work/built"
 		while IFS= read -r path; do
@@ -128,8 +103,7 @@ collect() {
 		owner "$library" | sed 's/:.*//'
 	done <"$work/libraries" >>"$work/packages"
 
-	# Less what the distroless base already ships (its records are named by
-	# package, some with an architecture suffix).
+	# Less what distroless ships; its records may carry an architecture suffix.
 	find "$base_status" -maxdepth 1 -type f ! -name '*.md5sums' -exec basename {} \; | sed 's/:.*//' | sort -u >"$work/base"
 	sort -u "$work/packages" | comm -23 - "$work/base" >"$work/copied"
 	[ -s "$work/copied" ] || { echo "$0: nothing to copy" >&2; exit 1; }
@@ -153,9 +127,8 @@ collect() {
 		done <"$work/files"
 		install_record "$package"
 	done <"$work/copied"
-	# nice and ionice alone, with their packages' records and notices. The
-	# records name the whole package's version (what a scanner matches); their
-	# checksums list only the file the image ships.
+	# nice and ionice alone. Their records keep the package version for scanners, with checksums
+	# for the shipped file only.
 	grep -qx coreutils "$work/base" || install_record coreutils usr/bin/nice
 	grep -qx util-linux "$work/base" || install_record util-linux usr/bin/ionice
 	copy_path /usr/bin/nice
@@ -169,16 +142,12 @@ collect() {
 		dpkg-query -W -f '${Package}=${Version}\n' "$package"
 	done >"$out/usr/share/velvet/runtime-packages.txt"
 
-	# Debian's linker configuration, which distroless leaves out (it ships only
-	# ld.so.conf.d): the NVIDIA container toolkit adds its libraries there.
+	# Distroless lacks ld.so.conf, without which ldconfig ignores ld.so.conf.d (velvet-media.conf
+	# and the NVIDIA Container Toolkit's entries).
 	mkdir -p "$out/etc"
 	echo 'include /etc/ld.so.conf.d/*.conf' >"$out/etc/ld.so.conf"
 
-	# LIBVA_DRIVERS_PATH: one directory under a fixed path holding every VAAPI
-	# driver, Mesa's as links to Debian's and, on amd64, the iHD driver the
-	# Intel stage installs beside them. libva picks the driver from the render
-	# node's kernel driver (i915 or xe: iHD; amdgpu: radeonsi), so the image
-	# sets no LIBVA_DRIVER_NAME.
+	# Mesa's drivers linked beside iHD in LIBVA_DRIVERS_PATH; libva picks one per render node.
 	mkdir -p "$out$built/dri"
 	for driver in "/usr/lib/$triplet/dri/"*_drv_video.so; do
 		ln -s "$driver" "$out$built/dri/$(basename "$driver")"
@@ -186,9 +155,8 @@ collect() {
 	rm -rf "$work"
 }
 
-# The copyright notice and dpkg record of one copied package. Every package
-# the image redistributes must carry its notice. With a second argument, the
-# checksums keep only that one file, for a package the image takes one file of.
+# Installs a copied package's required notice and dpkg record. A second argument limits the
+# checksums to that one shipped file.
 install_record() {
 	package=$1 only=${2:-}
 	notice=/usr/share/doc/$package/copyright
@@ -227,8 +195,7 @@ check() {
 		}
 	done <"$rootfs/usr/share/velvet/runtime-packages.txt"
 
-	# The linker cache the image ships, for libraries opened by name
-	# (the oneVPL runtime) and those the NVIDIA container toolkit adds.
+	# The shipped cache, for libraries opened by name (the oneVPL runtime, NVIDIA's).
 	ldconfig -r "$rootfs"
 	loader=$(cd "$rootfs" && find "usr/lib/$triplet" -maxdepth 1 -name 'ld-linux-*.so.*' | sort | sed -n 1p)
 	[ -n "$loader" ] || { echo "$0: the image has no dynamic linker" >&2; exit 1; }
@@ -236,12 +203,11 @@ check() {
 	report=$out/usr/share/velvet/runtime-closure.txt
 	: >"$report"
 	checked=0
-	# Every dynamic ELF file in the image, through the image's own dynamic linker.
 	find "$rootfs" -xdev -type f ! -path "$rootfs/proc/*" ! -path "$rootfs/sys/*" ! -path "$rootfs/dev/*" | sort >"$out/files"
 	while IFS= read -r file; do
 		is_elf "$file" || continue
 		path=${file#"$rootfs"}
-		# A static program has no dynamic segment; the loader cannot list itself.
+		# Only dynamic ELF files, and not the loader itself.
 		if ! readelf --program-headers --wide "$file" | grep -q -E '^ +DYNAMIC '; then
 			echo "static $path" >>"$report"
 			continue
@@ -291,7 +257,7 @@ check() {
 		[ -f "$rootfs/usr/share/velvet/intel-media-stack.lock.json" ] &&
 			[ -f "$rootfs/usr/share/velvet/intel-media-stack.cdx.json" ] ||
 			{ echo "$0: the image does not record its Intel media stack (lock and SBOM)" >&2; failed=1; }
-		# Every license text the lock lists, at its path and with its SHA-256.
+		# Redistribution notices, against the lock.
 		expected=$(mktemp)
 		if jq -r '.components[] | .name as $name | .licenseFiles[] | "\(.sha256)  \($name)/\(.path)"' \
 			"$rootfs/usr/share/velvet/intel-media-stack.lock.json" >"$expected" && [ -s "$expected" ]; then

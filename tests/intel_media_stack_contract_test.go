@@ -26,10 +26,8 @@ type intelMediaLock struct {
 	} `json:"components"`
 }
 
-// Intel's media stack is built from pinned upstream source on amd64, not taken from
-// Debian: every archive is the upstream release the lock records, pinned by SHA-256 in the
-// Dockerfile, with nothing mirrored; the driver is the free-kernel build (Intel's closed kernels ship
-// without source); every component ships its license texts; and the image records the stack it ships.
+// The amd64 Intel stack builds from upstream archives pinned by SHA-256, uses free kernels because
+// the closed ones lack source, ships its license texts and records what it ships.
 func TestIntelMediaStackIsPinnedFreeAndNoticed(t *testing.T) {
 	var lock intelMediaLock
 	readJSON(t, "../media/intel-media-stack.lock.json", &lock)
@@ -79,7 +77,7 @@ func TestIntelMediaStackIsPinnedFreeAndNoticed(t *testing.T) {
 		t.Errorf("the intel-media-sources stage adds %d archives, the lock records %d", strings.Count(sources, "ADD "), len(lock.Components))
 	}
 
-	// amd64 builds the stack; arm64, for which Intel ships no driver, gets an empty tree.
+	// Intel ships no arm64 driver, so arm64 gets an empty tree.
 	if from, _ := dockerfileStage(t, dockerfile, "intel-media"); from != "intel-media-${TARGETARCH}" {
 		t.Errorf("stage intel-media is FROM %s", from)
 	}
@@ -95,8 +93,7 @@ func TestIntelMediaStackIsPinnedFreeAndNoticed(t *testing.T) {
 		{"base-rootfs", rootfs, "COPY --from=intel-media /out/ /"},
 		{"base-check", check, "Intel iHD driver for Intel(R) Gen Graphics - 26.3.5"},
 		{"base-check", check, "readelf --dyn-syms --wide /rootfs/opt/velvet-media/lib/libmfx-gen.so.1.2"},
-		// FFmpeg's static libva looks up __vaDriverInit_1_<minor> from its own minor down, so the
-		// driver must export one at or below it, not merely some minor.
+		// FFmpeg's libva needs an iHD entry point at or below its own VA-API minor.
 		{"base-check", check, `if [ "$minor" -le "$ffmpeg_va_minor" ]; then usable=$minor; fi`},
 	} {
 		if !strings.Contains(fragment.body, fragment.text) {
@@ -108,8 +105,7 @@ func TestIntelMediaStackIsPinnedFreeAndNoticed(t *testing.T) {
 			t.Errorf("base-check does not check the driver is version %s", component.Version)
 		}
 	}
-	// ffmpeg_va_minor is the VA-API minor of the libva FFmpeg links (libva's meson.build at the
-	// revision ffmpeg.lock.json pins): an FFmpeg bump that moves that revision must revisit it.
+	// ffmpeg_va_minor comes from libva's meson.build at the revision ffmpeg.lock.json pins.
 	var ffmpegLock struct {
 		Libraries []struct {
 			Name     string `json:"name"`
@@ -149,20 +145,17 @@ func TestIntelMediaStackIsPinnedFreeAndNoticed(t *testing.T) {
 		"dpkg-buildflags --get CFLAGS",
 		"dpkg-buildflags --get CPPFLAGS",
 		"export DEB_CFLAGS_MAINT_STRIP=-g DEB_CXXFLAGS_MAINT_STRIP=-g",
-		// Debian's default LDFLAGS have -z relro but not -z now.
+		// Full RELRO needs -z now beyond Debian's default.
 		"export DEB_BUILD_MAINT_OPTIONS=hardening=+bindnow",
 		"strip --strip-unneeded",
-		// CMake seeds its flags from CFLAGS and CXXFLAGS only, never CPPFLAGS, so Debian's
-		// _FORTIFY_SOURCE reaches gmmlib, iHD and the VPL runtime only through them; the linker
-		// flags are passed for every kind of target.
+		// CMake ignores CPPFLAGS, so they are appended to keep Debian's fortify level.
 		`CFLAGS="$CFLAGS $CPPFLAGS" CXXFLAGS="$CXXFLAGS $CPPFLAGS"`,
 		`-DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS"`,
 		`-DCMAKE_MODULE_LINKER_FLAGS="$LDFLAGS"`,
 		`-DCMAKE_EXE_LINKER_FLAGS="$LDFLAGS"`,
 		"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-		// The driver's own hardening flags come after Debian's and are weaker.
+		// iHD's own later flags would override Debian's stronger ones.
 		"-DMEDIA_BUILD_HARDENING=OFF",
-		// The build fails unless the flags took effect.
 		`check_compile_flags "$work/$name/build" "$fortify"`,
 		`check_compile_flags "$work/libva/build" "$fortify"`,
 		`check_stripped "$work/shipped"`,
@@ -181,20 +174,17 @@ func TestIntelMediaStackIsPinnedFreeAndNoticed(t *testing.T) {
 			t.Errorf("build-intel-media.sh contains %q", forbidden)
 		}
 	}
-	// No loop reads a pipe: dash has no pipefail, so a failing producer would feed it nothing and
-	// the build would pass (TestIntelMediaBuildLoopsFailTheBuild runs each loop's failures).
+	// dash has no pipefail, so a pipe into a loop would hide a producer's failure.
 	code := regexp.MustCompile(`(?m)^\s*#.*$`).ReplaceAllString(script, "")
 	if pipe := regexp.MustCompile(`\|\s*(\\\n\s*)?while\b`); pipe.MatchString(code) {
 		t.Errorf("build-intel-media.sh pipes into a while loop: %q", pipe.FindString(code))
 	}
 
-	// Debian's Intel packages never ship beside the built ones, and the image never forces a driver.
 	rootfsScript := string(mustRead(t, "../scripts/runtime-rootfs.sh"))
 	if !strings.Contains(rootfsScript, `debian_forbidden="intel-media-va-driver intel-media-va-driver-non-free libigdgmm12 libva2 libva-drm2 libmfx-gen1.2"`) {
 		t.Error("runtime-rootfs.sh does not refuse Debian's Intel media packages")
 	}
-	// The image check verifies every license text the lock lists, by path and SHA-256, not just
-	// that a component's directory holds something.
+	// Every locked notice is verified by path and SHA-256.
 	for _, text := range []string{
 		`.licenseFiles[] | "\(.sha256)  \($name)/\(.path)"`,
 		`sha256sum --check --strict --quiet) <"$expected"`,

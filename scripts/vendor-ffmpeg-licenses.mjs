@@ -1,26 +1,14 @@
 #!/usr/bin/env node
-// Vendors the license texts and copyright notices of the packaged FFmpeg and of everything its
-// build puts in the binary (media/ffmpeg.lock.json) into media/licenses/<library>/,
-// each read at the exact revision the lock pins. It writes
-// media/ffmpeg-licenses.lock.json (every file's path, revision and SHA-256) and
-// media/licenses/SHA256SUMS, which the image build verifies before installing the texts at
-// /usr/share/licenses/velvet-server/ffmpeg/.
-//
-// What ships: every lock entry whose code is linked or compiled in from headers (`use` linked or
-// headers), including the sub-dependencies the recipes fetch themselves and the Rust crates rav1e
-// and librsvg link (scripts/ffmpeg-rust-crates.sh lists those). Build-only and unlinked entries
-// ship nothing and are recorded as such. For a git source: its top-level license files, a REUSE
-// LICENSES/ directory, and the license files of code vendored inside it (third_party/ and the
-// like), at their original paths, with symlinks resolved to the text they point at. For a crate:
-// the license files of the .crate file whose SHA-256 the lock records.
-//
-// Run it by hand whenever the lock changes; CI and the image build never fetch:
+// Vendors the license texts and notices of the packaged FFmpeg and of everything linked or
+// compiled into it (media/NOTICE.md) into media/licenses/, each read at the revision
+// media/ffmpeg.lock.json pins. It writes media/ffmpeg-licenses.lock.json and
+// media/licenses/SHA256SUMS, which the image build verifies. Run it by hand after the lock changes;
+// CI and the image build never fetch:
 //   node scripts/vendor-ffmpeg-licenses.mjs            # rewrite media/licenses
 //   node scripts/vendor-ffmpeg-licenses.mjs --check    # refetch and compare, change nothing
 //
-// It exits non-zero if a pinned revision or crate cannot be fetched or verified, or if any shipped
-// entry has no license text at its pinned revision. Commands run through execFile with argument
-// arrays, never a shell.
+// It fails if a pinned revision or crate cannot be fetched or verified, or a shipped entry has no
+// license text. Commands run through execFile with argument arrays, never a shell.
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -38,17 +26,14 @@ const outputDir = path.join(root, 'media/licenses');
 const manifestPath = path.join(root, 'media/ffmpeg-licenses.lock.json');
 const check = process.argv.includes('--check');
 
-// License and notice files by name: COPYING, COPYING.LGPLv2.1, LICENSE, LICENSE.md, LICENCE,
-// LICENSE-MIT, NOTICE, COPYRIGHT, PATENTS (AOM's patent license), UNLICENSE, and REUSE LICENSES/.
+// License and notice files, including PATENTS for grants such as AOM's.
 const LICENCE_FILE = /^(copying|licen[cs]e|notice|copyright|patents|unlicense)([._-][^/]*)?$/i;
 const LICENCE_DIR = /^licenses$/i;
 const AUTHORS_FILE = /^(authors|contributors|credits)([._-][^/]*)?$/i;
-// Code vendored inside a source tree, whose own license files ship with it.
 const VENDORED_DIR = /^(third_party|third-party|thirdparty|3rdparty|extern|external|deps|vendor|contrib|subprojects)$/i;
 const SHIPPED_USES = new Set(['linked', 'headers']);
 
-// Entries with no license file at their pinned revision: their terms are in a README or in the
-// header comment of the files the build uses, so that text ships (marked as an excerpt).
+// No license file at the pinned revision: a README or header excerpt ships instead.
 const NOTICE_SOURCES = {
   libglvnd: [{ path: 'README.md' }],
   'AviSynth+ headers (library opened only if present)': [
@@ -59,21 +44,20 @@ const NOTICE_SOURCES = {
   ],
 };
 
-// Crates whose .crate has no license file and records no source commit: where their notice is.
+// Crates whose .crate has no license file and records no source commit.
 const CRATE_NOTICE_SOURCES = {
-  // The release commit that set av_metrics/Cargo.toml to 0.9.1 (no v0.9.1 tag exists).
+  // The 0.9.1 release commit; there is no tag.
   'av-metrics 0.9.1': {
     repository: 'https://github.com/rust-av/av-metrics.git',
     commit: '1d43898f3e3cc843dd7a8898370f16e6fb5f9546',
     files: ['LICENSE'],
   },
-  // MPL-2.0: its source files carry the license notice; stylo has no license file for it.
+  // MPL-2.0: the notice is in its source files only.
   'selectors 0.40.0': { crateFile: 'lib.rs', leadingComment: true },
 };
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
-// The comment block a source file opens with (// lines or one /* */ block).
 const leadingComment = (text) => {
   const lines = text.split('\n');
   if (lines[0].trimStart().startsWith('/*')) {
@@ -89,7 +73,7 @@ const git = async (cwd, ...args) =>
 
 const retry = async (what, action) => {
   let lastError;
-  // Upstream hosts fail transiently (502s from Savannah, for one): three rounds, backing off.
+  // Upstream hosts fail transiently.
   for (let round = 0; round < 3; round += 1) {
     try {
       return await action();
@@ -101,7 +85,7 @@ const retry = async (what, action) => {
   throw new Error(`${what}: ${lastError?.stderr?.toString() || lastError}`);
 };
 
-// Fetches revision (a commit or a tag) without blobs and returns the commit it names.
+// Fetches a commit or tag, blobless where the host allows it.
 const fetchRevision = async (work, repository, revision) => {
   await git(work, 'init', '-q');
   const ref = /^[0-9a-f]{40}$/.test(revision) ? revision : `refs/tags/${revision}`;
@@ -124,8 +108,7 @@ const fetchShortCommit = async (work, repository, branch, short) => {
   return (await git(work, 'rev-parse', `${short}^{commit}`)).toString().trim();
 };
 
-// A file's content at commit, following symlinks (a REUSE pointer such as LICENSES/ISC.txt ->
-// ../COPYING) to the text they name.
+// Follows symlinks (REUSE pointers such as LICENSES/ISC.txt -> ../COPYING) within the pinned tree.
 const readFollowing = async (work, commit, file, modes) => {
   let current = file;
   for (let hops = 0; hops < 8; hops += 1) {
@@ -149,7 +132,7 @@ const licenceFilesIn = async (work, commit, name) => {
   let chosen = topLevel.filter((file) => LICENCE_FILE.test(file));
   chosen.push(...tree.filter((file) => LICENCE_DIR.test(file.split('/')[0]) && file.split('/').length === 2));
   if (chosen.length === 0 && !NOTICE_SOURCES[name]) {
-    // Nothing at the top: the shallowest license files elsewhere (e.g. doc/COPYING).
+    // Nothing at the top: the shallowest ones elsewhere (doc/COPYING).
     const nested = tree.filter((file) => LICENCE_FILE.test(path.posix.basename(file)) && file.split('/').length <= 3);
     const depth = Math.min(...nested.map((file) => file.split('/').length));
     chosen = nested.filter((file) => file.split('/').length === depth);
@@ -165,7 +148,7 @@ const licenceFilesIn = async (work, commit, name) => {
       });
     }
   } else {
-    // Code vendored inside the tree: <dir>/<component>/<license file>, one level deeper at most.
+    // License files of vendored components.
     chosen.push(
       ...tree.filter((file) => {
         const parts = file.split('/');
@@ -186,14 +169,14 @@ const licenceFilesIn = async (work, commit, name) => {
   return files;
 };
 
-// Subversion over HTTP: a file at a revision through the WebDAV baseline-collection path.
+// Subversion files at a revision, through WebDAV's baseline collection.
 const svnFiles = async (repository, revision) => {
   const url = new URL(repository);
   const segments = url.pathname.split('/').filter(Boolean);
   const trunk = segments.indexOf('trunk');
   const rootPath = segments.slice(0, trunk).join('/');
   const rest = segments.slice(trunk).join('/');
-  // svn.xvid.org serves anonymous reads to the user "anonymous" with an empty password.
+  // svn.xvid.org needs explicit anonymous authentication.
   const headers =
     url.hostname === 'svn.xvid.org' ? { Authorization: `Basic ${Buffer.from('anonymous:').toString('base64')}` } : {};
   const files = [];
@@ -213,8 +196,7 @@ const svnFiles = async (repository, revision) => {
   return files;
 };
 
-// Entries of a (gzip-decompressed) tar archive: ustar names with prefix, pax path overrides and GNU
-// long names. Returns { name, type, data }.
+// Tar entries, with ustar prefixes, pax paths and GNU long names.
 const untar = (archive) => {
   const entries = [];
   let offset = 0;
@@ -248,7 +230,7 @@ const untar = (archive) => {
   return entries;
 };
 
-// A crate's license files, from the .crate file the lock pins by SHA-256.
+// A crate's license files, from the .crate verified against the lock.
 const crateFiles = async (library) => {
   const crate = library.repository.split('/').pop();
   const url = `https://static.crates.io/crates/${crate}/${crate}-${library.revision}.crate`;
@@ -353,7 +335,6 @@ const mapLimited = async (items, limit, worker) => {
 
 const safe = (text) => text.replace(/[^A-Za-z0-9._+-]/g, '-');
 const slugify = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-// A crate's directory is <crate>-<version>; a git source's is its repository's name.
 const slugFor = (library) =>
   library.checksum
     ? safe(`${library.repository.split('/').pop()}-${library.revision}`)
@@ -363,7 +344,7 @@ const lock = JSON.parse(await readFile(lockPath, 'utf8'));
 const all = [
   {
     name: 'FFmpeg',
-    // Fetched from FFmpeg's GitHub mirror (the same history), which serves partial clones.
+    // The GitHub mirror serves partial clones.
     repository: 'https://github.com/FFmpeg/FFmpeg.git',
     lockRepository: lock.upstream.repository,
     revision: lock.upstream.commit,

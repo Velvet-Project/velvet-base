@@ -1,11 +1,9 @@
 #!/bin/sh
 # usage: ffmpeg-rust-crates-resolve.sh <parent> <crate directory> <cargo tree arguments...>
 #
-# Prints one JSON line per crate linked into <parent> for both Linux targets; run by
-# ffmpeg-rust-crates.sh inside its pinned Rust container. Each target's cargo tree is written to
-# its own file before anything reads it, so set -e sees cargo fail for either target (a pipe
-# would hide its status and print a partial inventory), and a crate without a checksum in
-# Cargo.lock fails the run.
+# Prints one JSON line per crate linked into <parent> for both Linux targets. Each cargo tree is
+# written to a file first so set -e catches a failure instead of printing a partial inventory. A
+# crate without a Cargo.lock checksum fails the run.
 set -eu
 parent=$1; dir=$2; shift 2
 trees=$(mktemp -d)

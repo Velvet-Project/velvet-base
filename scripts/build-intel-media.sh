@@ -1,44 +1,15 @@
 #!/bin/sh
-# Builds Intel's media stack from pinned upstream source for the base image
-# (Dockerfile stage intel-media-amd64), as jellyfin-ffmpeg does, instead of
-# taking Debian's packages (docs/intel-media-stack.md).
+# Builds Intel's media stack from pinned upstream source (docs/intel-media-stack.md).
 #
 #   build-intel-media.sh <lock> <sbom> <sources> <out>
 #
-# <lock> is media/intel-media-stack.lock.json, <sbom> the CycloneDX inventory of
-# the same components (media/intel-media-stack.cdx.json, checked against the
-# lock here), <sources> the directory the Dockerfile ADDed each component's
-# archive to (named by its "archive" field, already checked against its SHA-256
-# by BuildKit), <out> the tree copied onto the image's root filesystem. In build
-# order:
-#   - gmmlib: Intel's graphics memory management library (libigdgmm.so.12);
-#   - libva: the VA-API loader (libva.so.2, libva-drm.so.2), DRM only, for the
-#     QSV runtime (FFmpeg links its own libva statically);
-#   - media-driver: the iHD VA-API driver, the free-kernel build Debian ships as
-#     intel-media-va-driver (ENABLE_NONFREE_KERNELS=OFF);
-#   - vpl-gpu-rt: Intel's VPL GPU runtime for QSV (libmfx-gen.so.1.2), with
-#     upstream's and Debian's defaults (no AENC extension), no OpenCL, tools or
-#     tests.
-# Everything installs under /opt/velvet-media: libraries in lib/ (each with a
-# RUNPATH to it, and in the image's linker cache through
-# /etc/ld.so.conf.d/velvet-media.conf), the driver in dri/ (LIBVA_DRIVERS_PATH).
-# FFmpeg's static oneVPL dispatcher looks for libmfx-gen.so.1.2 only in fixed
-# system directories, so /usr/lib/x86_64-linux-gnu holds a link to it (and to
-# the libmfx-gen/ directory of encode tools the runtime opens beside it). Each
-# component's license texts, checked against the SHA-256 the lock records, go to
-# /usr/share/licenses/velvet-server/intel-media/<component>/, with a SHA256SUMS
-# naming every one; the lock and the SBOM go to /usr/share/velvet/.
+# <lock> and <sbom> describe the stack, <sources> holds the archives the Dockerfile ADDed (named by
+# each component's "archive" field), and <out> is the tree copied onto the image. FFmpeg's oneVPL
+# dispatcher searches only fixed system directories, so /usr/lib/x86_64-linux-gnu links to the
+# runtime.
 #
-# Every component is compiled with Debian's hardening flags and the build fails
-# unless they took effect: each compile command carries _FORTIFY_SOURCE at
-# Debian's level, optimization and a strong or all stack protector, and each shipped library
-# is linked with full RELRO (GNU_RELRO and BIND_NOW), imports glibc's fortified
-# functions and carries no debug information or symbol table.
-#
-# No loop here reads a pipe. dash has no pipefail, so in `producer | while ...`
-# a failing producer (find, readelf, a lock lookup) feeds the loop nothing and
-# the build would pass; every list is written to a file first, where set -e
-# sees the producer fail, and the loop reads that file in this shell.
+# dash has no pipefail, so a failing producer piped into a loop would pass unseen. Every list is
+# written to a file first, where set -e sees the producer fail.
 set -eu
 export LC_ALL=C
 
@@ -49,7 +20,7 @@ fail() {
 	exit 1
 }
 
-# One field of one component, or every component's name.
+# One field of one component, or every component's name with no arguments.
 field() {
 	python3 -I -c 'import json, sys
 lock = json.load(open(sys.argv[1]))
@@ -59,7 +30,7 @@ else:
     print(next(c for c in lock["components"] if c["name"] == sys.argv[2])[sys.argv[3]])' "$lock" "$@"
 }
 
-# The license files of one component as sha256sum --check lines.
+# One component's license files as sha256sum --check lines.
 licence_sums() {
 	python3 -I -c 'import json, sys
 lock = json.load(open(sys.argv[1]))
@@ -68,8 +39,7 @@ for entry in component["licenseFiles"]:
     print(entry["sha256"] + "  " + entry["path"])' "$lock" "$1"
 }
 
-# install_licences <name> <source tree> <destination>: checks the component's
-# license files against the lock and copies each one, keeping its path.
+# install_licences <name> <source tree> <destination>: verify against the lock, keep paths.
 install_licences() {
 	sums=$work/$1.licences
 	licence_sums "$1" >"$sums"
@@ -81,9 +51,7 @@ install_licences() {
 	done <"$sums"
 }
 
-# copy_libraries <from> <to>: every shared library and the runtime's encode
-# tools, without headers, pkg-config files, static libraries or development
-# links.
+# copy_libraries <from> <to>: versioned shared libraries and VPL's encode tools only.
 copy_libraries() {
 	(cd "$1" && find . \( -name '*.so.*' -o -path './libmfx-gen/*.so' \) \( -type f -o -type l \)) >"$work/libraries.found"
 	sort "$work/libraries.found" >"$work/libraries"
@@ -94,7 +62,6 @@ copy_libraries() {
 	done <"$work/libraries"
 }
 
-# check_stripped <list>: no listed file keeps debug sections or a symbol table.
 check_stripped() {
 	problems=0
 	while IFS= read -r library; do
@@ -107,10 +74,8 @@ check_stripped() {
 	[ "$problems" = 0 ] || exit 1
 }
 
-# check_hardened <list>: every listed file is linked with full RELRO, as
-# Debian's LDFLAGS (-z relro -z now) ask: a GNU_RELRO segment, and BIND_NOW in
-# its dynamic section (DT_FLAGS BIND_NOW or DT_FLAGS_1 NOW), so the GOT is
-# resolved at load and then made read-only.
+# check_hardened <list>: full RELRO (GNU_RELRO and BIND_NOW or NOW), so the GOT is read-only
+# after relocation.
 check_hardened() {
 	problems=0
 	while IFS= read -r library; do
@@ -128,14 +93,9 @@ check_hardened() {
 	[ "$problems" = 0 ] || exit 1
 }
 
-# check_fortify_imports <list>: every listed library imports at least one of
-# glibc's checking functions (__memcpy_chk, __snprintf_chk, ...). With
-# _FORTIFY_SOURCE the compiler calls them wherever it cannot prove a copy or a
-# format fits its buffer, so a large library that imports none was not
-# compiled with it. This is evidence from the binary, but only for a library
-# that makes such calls: a small one can import none even with the flag, so
-# check_compile_flags, on every compile command, is the main check. It does
-# not tell level 2 from 3 either.
+# check_fortify_imports <list>: each library imports a glibc __*_chk function. This corroborates
+# fortify only where the compiler emits checked calls and cannot tell its level, so
+# check_compile_flags is the main check.
 check_fortify_imports() {
 	problems=0
 	while IFS= read -r library; do
@@ -148,16 +108,10 @@ check_fortify_imports() {
 	[ "$problems" = 0 ] || exit 1
 }
 
-# check_compile_flags <build directory> <level>: the most direct evidence that
-# the flags reached the compiler, and the most reliable, because it is the
-# command line itself rather than what a project's CMake cache says. Every C
-# and C++ compile command the build ran (compile_commands.json, which CMake
-# writes with CMAKE_EXPORT_COMPILE_COMMANDS and Meson always writes) must end
-# up with _FORTIFY_SOURCE at <level>, an optimization level above -O0 (fortify
-# needs one) and a strong or all stack protector. "End up" means the last definition and the
-# last -O and -fstack-protector option on the line win, as they do for the
-# compiler: a project adding its own -D_FORTIFY_SOURCE=2 after Debian's flags
-# would fail here.
+# check_compile_flags <build directory> <level>: every C and C++ command in compile_commands.json
+# must end up with _FORTIFY_SOURCE at <level>, optimization above -O0 (fortify needs it) and a
+# strong or all stack protector. The last option wins, as for the compiler, so a project's later
+# flags cannot weaken Debian's.
 check_compile_flags() {
 	python3 -I - "$1/compile_commands.json" "$2" <<'EOF' || fail "$1 compiled without Debian's hardening flags"
 import json, shlex, sys
@@ -195,8 +149,7 @@ print("%s: %d compile commands with _FORTIFY_SOURCE=%s (%s)" % (path, sum(counts
 EOF
 }
 
-# check_sbom <lock> <sbom>: the SBOM lists exactly the lock's components, each
-# at its pinned tag, commit and archive SHA-256, with the lock's license.
+# check_sbom <lock> <sbom>: the SBOM and the lock must agree exactly.
 check_sbom() {
 	python3 -I - "$1" "$2" <<'EOF' || fail "$2 does not match $1"
 import json, sys
@@ -221,10 +174,8 @@ if got != want:
 EOF
 }
 
-# cmake_build <component> <option>...: Debian's preprocessor flags go into
-# CFLAGS and CXXFLAGS, since CMake seeds CMAKE_C_FLAGS and CMAKE_CXX_FLAGS from
-# those alone and never reads CPPFLAGS (Meson does), and its linker flags are
-# passed for every kind of target, not left to CMake's LDFLAGS default.
+# cmake_build <component> <option>...: CMake ignores CPPFLAGS, so they are appended to CFLAGS and
+# CXXFLAGS to keep Debian's fortify level.
 cmake_build() {
 	name=$1
 	shift
@@ -249,11 +200,8 @@ main() {
 	lock=$1 sbom=$2 sources=$3 out=$4
 	jobs=$(nproc)
 
-	# Debian's hardening and optimization flags, as its own packages build with,
-	# less debug information (Debian strips it into separate -dbgsym packages;
-	# the image ships none), plus bindnow: Debian's default LDFLAGS give only
-	# -z relro, and full RELRO needs -z now too (hardening=+bindnow, which many
-	# Debian packages turn on the same way).
+	# Debian's flags without debug info (the image ships no -dbgsym), plus bindnow: full RELRO
+	# needs -z now, and Debian's default gives only -z relro.
 	export DEB_BUILD_MAINT_OPTIONS=hardening=+bindnow
 	export DEB_CFLAGS_MAINT_STRIP=-g DEB_CXXFLAGS_MAINT_STRIP=-g
 	CFLAGS=$(dpkg-buildflags --get CFLAGS)
@@ -279,11 +227,8 @@ main() {
 		sed "s|  |  $name/|" "$work/$name.licences" >>"$work/SHA256SUMS"
 	done <"$work/components"
 
-	# gmmlib's own Linux.cmake adds a plain -fstack-protector after Debian's
-	# flags (add_compile_options, with no option to turn it off), and GCC keeps
-	# the last protector, so Debian's -fstack-protector-strong would be lost for
-	# every gmmlib unit. Its two exact list items (x86 and aarch64) become
-	# -fstack-protector-strong; the build fails if upstream moves them.
+	# gmmlib's Linux.cmake adds a plain -fstack-protector after Debian's flags, and the last one
+	# wins. Rewrite its two exact lines and fail if upstream moves them.
 	gmm_flags=$work/gmmlib/Source/GmmLib/Linux.cmake
 	hits=$(grep -c '^[[:space:]]*-fstack-protector$' "$gmm_flags") || hits=0
 	[ "$hits" -eq 2 ] || fail "gmmlib's stack protector moved: expected two exact -fstack-protector lines in $gmm_flags, found $hits"
@@ -298,13 +243,8 @@ main() {
 	check_compile_flags "$work/libva/build" "$fortify"
 	meson install -C "$work/libva/build" --strip
 
-	# The free-kernel build: fixed-function decode, encode and video processing
-	# plus the open-source media kernels; never Intel's closed kernel binaries.
-	# MEDIA_BUILD_HARDENING=OFF drops only the driver's own hardening flags,
-	# -fstack-protector and -D_FORTIFY_SOURCE=2, which it adds after Debian's
-	# and so would weaken them: Debian's -fstack-protector-strong and
-	# _FORTIFY_SOURCE level apply instead, and its link flags keep -z relro -z
-	# now.
+	# Free kernels only. MEDIA_BUILD_HARDENING=OFF stops the driver adding a weaker protector and a
+	# fixed fortify level after Debian's flags.
 	cmake_build media-driver \
 		-DENABLE_KERNELS=ON \
 		-DENABLE_NONFREE_KERNELS=OFF \
@@ -326,22 +266,19 @@ main() {
 		-DMFX_ENABLE_AENC=OFF \
 		-DENABLE_OPENCL=OFF
 
-	# The shipped tree.
 	install -d "$out$prefix/lib" "$out$prefix/dri"
 	cp -a "$prefix/dri/iHD_drv_video.so" "$out$prefix/dri/"
 	copy_libraries "$prefix/lib" "$out$prefix/lib"
 	find "$out$prefix" -type f -name '*.so*' >"$work/shipped"
 	[ -s "$work/shipped" ] || fail "nothing to ship in $out$prefix"
-	# Stripped as Debian's dh_strip strips a shared library (CMake's install
-	# --strip does not reach every target the projects install).
+	# As dh_strip does; CMake's install --strip misses some targets.
 	while IFS= read -r library; do
 		strip --strip-unneeded --remove-section=.comment --remove-section=.note "$library"
 	done <"$work/shipped"
 	check_stripped "$work/shipped"
 	check_hardened "$work/shipped"
-	# The driver, libva and the VPL runtime import checked functions as built.
-	# gmmlib, libva-drm and the encode tools import none even with the flag
-	# (every one of their compile commands carries it; check_compile_flags).
+	# gmmlib, libva-drm and the encode tools import no checked functions even with fortify;
+	# check_compile_flags covers them.
 	for library in dri/iHD_drv_video.so lib/libva.so.2 lib/libmfx-gen.so.1.2; do
 		readlink -f "$out$prefix/$library"
 	done >"$work/fortified"
@@ -351,8 +288,7 @@ main() {
 	done
 	find "$out$prefix" -name '*.a' -o -name '*.la' >"$work/static"
 	[ ! -s "$work/static" ] || fail "static libraries would ship: $(tr '\n' ' ' <"$work/static")"
-	# The driver must be the free-kernel build (it then compiles with
-	# -D_FULL_OPEN_SOURCE), and the runtime keeps upstream's AENC default (off).
+	# Free kernels only, and VPL's optional AENC stays off.
 	grep -qx 'ENABLE_NONFREE_KERNELS:BOOL=OFF' "$work/media-driver/build/CMakeCache.txt" ||
 		fail "the iHD driver was not configured without its non-free kernels"
 	grep -qx 'MFX_ENABLE_AENC:BOOL=OFF' "$work/vpl-gpu-rt/build/CMakeCache.txt" ||
@@ -360,22 +296,18 @@ main() {
 	install -d "$out/etc/ld.so.conf.d" "$out/usr/lib/x86_64-linux-gnu" "$out/usr/share/velvet"
 	echo "$prefix/lib" >"$out/etc/ld.so.conf.d/velvet-media.conf"
 	ln -s "$prefix/lib/libmfx-gen.so.1.2" "$out/usr/lib/x86_64-linux-gnu/libmfx-gen.so.1.2"
-	# The runtime loads its encode tools from libmfx-gen/ beside the path it was
-	# opened by, which is that link.
+	# The runtime loads its encode tools from libmfx-gen/ beside the link it was opened by.
 	[ -f "$prefix/lib/libmfx-gen/enctools.so" ] || fail "the build installed no enctools.so"
 	ln -s "$prefix/lib/libmfx-gen" "$out/usr/lib/x86_64-linux-gnu/libmfx-gen"
 	cp "$lock" "$out/usr/share/velvet/intel-media-stack.lock.json"
 	cp "$sbom" "$out/usr/share/velvet/intel-media-stack.cdx.json"
-	# Every license text, by the path runtime-rootfs.sh check verifies.
 	cp "$work/SHA256SUMS" "$licences/SHA256SUMS"
 	(cd "$licences" && sha256sum --check --strict --quiet SHA256SUMS) || fail "the installed license texts differ from the lock"
-	# Read-only, as FFmpeg's license texts are.
 	find "$licences" -type d -exec chmod 0555 {} +
 	find "$licences" -type f -exec chmod 0444 {} +
 	rm -rf "$work"
 	echo "build-intel-media: $(field | tr '\n' ' ')built into $prefix"
 }
 
-# The contract tests (tests/) source the script with this set to
-# run one function against a failure they arrange.
+# Lets the contract tests source the functions without running the build.
 [ "${BUILD_INTEL_MEDIA_FUNCTIONS_ONLY:-}" = 1 ] || main "$@"

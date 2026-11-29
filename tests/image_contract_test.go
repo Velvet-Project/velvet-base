@@ -8,9 +8,7 @@ import (
 	"testing"
 )
 
-// The base is distroless: the pinned distroless image, the GPU runtimes with their whole library
-// closure copied onto it, and no shell, package manager or coreutils. Nothing runs in the image
-// while it is built: a Debian stage checks its root filesystem from outside, and the image copies
+// The distroless stages run nothing. A Debian stage checks the root filesystem, and the image copies
 // that stage's output, so the checks cannot be skipped.
 func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 	dockerfile := string(mustRead(t, "../Dockerfile"))
@@ -29,7 +27,7 @@ func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 			t.Errorf("stage %s is FROM %s, want %s", stage, from, want)
 		}
 	}
-	// The published image is the last stage, so a build without --target builds it.
+	// The last stage is the default build target.
 	if !strings.HasSuffix(strings.TrimSpace(strings.Split(dockerfile, "\nFROM ")[len(strings.Split(dockerfile, "\nFROM "))-1]), "ENV LIBVA_DRIVERS_PATH=/opt/velvet-media/dri") {
 		t.Error("velvet-base is not the Dockerfile's last stage")
 	}
@@ -51,7 +49,6 @@ func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 		{"base-rootfs", rootfs, "COPY media/ffmpeg.lock.json /usr/share/velvet/ffmpeg.lock.json"},
 		{"base-check", check, "COPY --from=base-rootfs / /rootfs"},
 		{"base-check", check, "RUN runtime-rootfs check /rootfs /out"},
-		// The media contract runs the image's own FFmpeg, as the image's user.
 		{"base-check", check, `exec chroot --userspec=65532:65532 /rootfs /opt/velvet-media/bin/%s`},
 		{"base-check", check, "RUN ffmpeg=/usr/local/bin/ffmpeg"},
 		{"base-check", check, `"$ffmpeg" -hide_banner -buildconf > /tmp/ffmpeg-buildconf`},
@@ -70,7 +67,6 @@ func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 		`listing=$(chroot "$rootfs" "/$loader" --list "$path" 2>&1) || status=$?`,
 		`0:*"not found"* | 0:*"cannot open"* | 0:*"error while loading"* | [1-9]*)`,
 		`[ "$checked" -gt 0 ] || { echo "$0: no dynamic ELF file was checked" >&2; exit 1; }`,
-		// Every library the runtimes resolve is copied with its package.
 		`resolved_libraries "$root"`,
 		`ldconfig -r "$rootfs"`,
 		`cp "$rootfs/etc/ld.so.cache" "$out/etc/ld.so.cache"`,
@@ -100,9 +96,7 @@ func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 	}
 }
 
-// The packaged media runtime is BtbN FFmpeg-Builds' static GPL build of FFmpeg release/8.1,
-// downloaded, never compiled. The Dockerfile pins exactly the lock's per-architecture artifacts and
-// binaries and checks the shipped binary against the lock's license contract.
+// The Dockerfile's BtbN downloads, binary hashes and GPL checks match the FFmpeg lock.
 func TestMediaRuntimeMatchesTheLock(t *testing.T) {
 	contents := string(mustRead(t, "../Dockerfile"))
 	var manifest struct {
@@ -148,7 +142,7 @@ func TestMediaRuntimeMatchesTheLock(t *testing.T) {
 				t.Errorf("Dockerfile diverges from FFmpeg lock: missing %s", fragment)
 			}
 		}
-		// Stash parity is proven by the server's CI on the server image, and recorded there.
+		// The server's CI verifies and records Stash parity.
 		if artifact.StashParity != nil {
 			t.Errorf("%s: the base lock records Stash parity, which only the server image proves", architecture)
 		}
@@ -177,8 +171,7 @@ func TestMediaRuntimeMatchesTheLock(t *testing.T) {
 			t.Errorf("FFmpeg lock library %q has no license or revision", library.Name)
 		}
 	}
-	// Each listing is written to a file and must exit 0, and the build configuration and listings
-	// are checked for the lock's whole absent list.
+	// A failed listing must fail the build before an absence check can pass.
 	for _, listing := range []string{"version", "buildconf", "encoders", "decoders", "filters", "hwaccels", "devices"} {
 		if !strings.Contains(contents, `"$ffmpeg" -hide_banner -`+listing+` > /tmp/ffmpeg-`+listing) {
 			t.Errorf("Dockerfile does not keep ffmpeg -%s in a file it checks", listing)
@@ -228,10 +221,8 @@ func TestMediaRuntimeMatchesTheLock(t *testing.T) {
 	}
 }
 
-// What the base redistributes carries its notices at the path the server documents.
 func TestBaseShipsItsLicenseNotices(t *testing.T) {
 	assertFileContains(t, "../LICENSE", "GNU AFFERO GENERAL PUBLIC LICENSE")
-	// BtbN's static build of FFmpeg release/8.1, GPL-3.0-or-later, without nonfree parts.
 	for _, text := range []string{"FFmpeg 8.1", "GPL-3.0-or-later", "fdk-aac", "5031c6f1082414e53688d39e521849905071070d"} {
 		assertFileContains(t, "../media/NOTICE.md", text)
 	}

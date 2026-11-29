@@ -8,8 +8,7 @@ import (
 	"testing"
 )
 
-// fakeCargo writes a cargo that prints one crate for cargo tree and exits with status for the
-// aarch64 target.
+// fakeCargo emits one crate and exits with status for the aarch64 target.
 func fakeCargo(t *testing.T, aarch64Status string) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -35,9 +34,8 @@ func resolveCrates(t *testing.T, bin string, lock string) (string, error) {
 
 const itoaLock = "[[package]]\nname = \"itoa\"\nversion = \"1.0.11\"\nchecksum = \"49f1f14873335454500d59611f1cf4a4b0f786f9ac11f4312a78e4cf2566695b\"\n"
 
-// The crate inventory fails when cargo tree fails for either target, or a crate has no pinned
-// checksum, instead of printing a partial inventory and exiting 0 (a pipe under
-// sh -e hid cargo tree's exit status).
+// A failed cargo tree for either target, or a crate without a pinned checksum, fails the inventory
+// instead of printing a partial one.
 func TestTheRustCrateInventoryFailsWhenCargoTreeFails(t *testing.T) {
 	if output, err := resolveCrates(t, fakeCargo(t, "0"), itoaLock); err != nil ||
 		!strings.Contains(output, `"name":"itoa","version":"1.0.11","license":"MIT OR Apache-2.0","checksum":"49f1f148`) {

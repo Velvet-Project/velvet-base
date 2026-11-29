@@ -8,8 +8,7 @@ import (
 	"testing"
 )
 
-// gnuSHA256 is GNU coreutils' sha256sum (the image build's: --strict and --quiet), or "" if
-// neither sha256sum nor gsha256sum is GNU's.
+// gnuSHA256 finds a GNU sha256sum, for the build's --strict and --quiet, or returns "".
 func gnuSHA256() string {
 	for _, name := range []string{"sha256sum", "gsha256sum"} {
 		if path, err := exec.LookPath(name); err == nil {
@@ -21,9 +20,8 @@ func gnuSHA256() string {
 	return ""
 }
 
-// buildScriptRun sources build-intel-media.sh for its functions alone and runs body under set -eu,
-// with a fake readelf (printing $FAKE_READELF/<option> or failing if $FAKE_READELF/fail exists)
-// and GNU's sha256sum first on PATH.
+// buildScriptRun runs body against the script's functions under set -eu, with a fixture readelf
+// ($FAKE_READELF/<option>, or failure if $FAKE_READELF/fail exists) and GNU sha256sum on PATH.
 func buildScriptRun(t *testing.T, dir, body string) (string, error) {
 	t.Helper()
 	script, err := filepath.Abs("../scripts/build-intel-media.sh")
@@ -50,12 +48,10 @@ func buildScriptRun(t *testing.T, dir, body string) (string, error) {
 	return string(output), err
 }
 
-// Every loop in build-intel-media.sh stops the build when what it reads fails to be produced and
-// when one of its steps fails, under dash: no loop reads a pipe, whose producer's failure dash
-// would not see.
+// Under dash, a failed listing or loop step stops the build; a pipe would hide a producer's failure.
 func TestIntelMediaBuildLoopsFailTheBuild(t *testing.T) {
 	const licence = "MIT license text\n"
-	const licenceSHA = "9d0ed8eb2f7b9e1d7f1e5e8a4f52a3e2c2b5f8d0f1c1d0a6a5b9b5b4b3a2a1a0" // not the text's: a mismatch
+	const licenceSHA = "9d0ed8eb2f7b9e1d7f1e5e8a4f52a3e2c2b5f8d0f1c1d0a6a5b9b5b4b3a2a1a0" // deliberately wrong
 	sha := gnuSHA256()
 	if sha == "" {
 		t.Skip("GNU coreutils' sha256sum is not installed (the image build uses it)")
@@ -154,10 +150,8 @@ func TestIntelMediaBuildLoopsFailTheBuild(t *testing.T) {
 	}
 }
 
-// check_compile_flags reads the compile commands themselves: Debian's _FORTIFY_SOURCE level must
-// be the last definition on every C and C++ line, with optimization and a strong (or all) stack
-// protector last: a plain -fstack-protector after Debian's flags weakens it, as gmmlib's own
-// Linux.cmake did until the build rewrote it.
+// Later flags must not override Debian's fortify, optimization or strong stack protector, as
+// gmmlib's plain -fstack-protector would without the build's rewrite.
 func TestIntelMediaBuildChecksCompileCommands(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed (the image build installs it)")
@@ -188,8 +182,6 @@ func TestIntelMediaBuildChecksCompileCommands(t *testing.T) {
 	}
 }
 
-// check_sbom holds the shipped SBOM to the lock: the committed pair passes, and an SBOM whose
-// license or archive hash differs from the lock stops the build.
 func TestIntelMediaBuildChecksTheSBOMAgainstTheLock(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed (the image build installs it)")

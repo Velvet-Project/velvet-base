@@ -1,15 +1,11 @@
 #!/bin/sh
-# The publish vulnerability gate: fails on any fixable HIGH or CRITICAL vulnerability in the base
-# image or in the Intel media stack's SBOM (its libraries are neither Debian packages nor language
-# artifacts, so the image scan cannot see them), with the exceptions in .trivyignore.yaml. The
-# pinned Trivy cannot match advisories to the SBOM's pkg:github purls yet.
+# The publish gate: fails on a fixable HIGH or CRITICAL vulnerability in the image or the Intel
+# stack's SBOM, which the image scan cannot see, less .trivyignore.yaml. The pinned Trivy cannot
+# match advisories to the SBOM's pkg:github purls yet. The database is fetched each run.
 #
-#   scripts/scan.sh <image archive>
+#   scripts/scan.sh <OCI or docker save archive>
 #
-# The archive is an OCI layout tarball (buildx type=oci) or a `docker image save` tarball. Trivy is
-# scripts/trivy.sh's pinned, checksum-verified release; its database is fetched each run. Exit 0
-# when clean, 1 on a finding or an exception it does not accept, 2 on bad usage, 3 when Trivy could
-# not run: a scan that did not run never passes. Runs in CI's Debian job container (GNU date).
+# Exit 0 clean, 1 finding or rejected exception, 2 bad usage, 3 scan did not run. Needs GNU date.
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -20,7 +16,7 @@ fi
 archive=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd -P)/$(basename -- "$1")
 cd "$root"
 
-# Each exception names one CVE or GHSA, says why, and expires within 60 days (VELVET_TODAY tests).
+# Each exception names one CVE or GHSA, says why, and expires within 60 days.
 today=${VELVET_TODAY:-$(date -u +%F)}
 limit=$(date -u -d "$today + 60 days" +%F)
 if ! awk -v today="$today" -v limit="$limit" '
@@ -52,8 +48,7 @@ if ! trivy image --cache-dir "$db_cache" --download-db-only --skip-version-check
 	exit 3
 fi
 
-# Only fixable HIGH and CRITICAL findings fail; Trivy exits 2 for them, so any other non-zero
-# exit is Trivy failing to scan.
+# Trivy exits 2 for findings; any other non-zero exit is a failed scan.
 found='' broken=''
 scan() {
 	label=$1

@@ -1,5 +1,4 @@
-// Package tests holds the base image's contract tests: they read the Dockerfile, scripts, locks
-// and notices and fail when they disagree.
+// Package tests checks that the Dockerfile, scripts, locks and notices agree.
 package tests
 
 import (
@@ -35,8 +34,7 @@ func posixShell(t *testing.T) string {
 	return "sh"
 }
 
-// dockerfileStage is the text of the Dockerfile stage named name, from its
-// FROM line up to the next FROM.
+// dockerfileStage returns the named stage, from its FROM line up to the next FROM.
 func dockerfileStage(t *testing.T, dockerfile, name string) (from, body string) {
 	t.Helper()
 	for _, stage := range strings.Split(dockerfile, "\nFROM ")[1:] {
