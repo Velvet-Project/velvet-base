@@ -163,9 +163,13 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/archives"
           for arch in amd64 arm64; do
+            archive="velvet-base-$arch.oci.tar"
             sha256sum --check --strict "velvet-base-$arch.sha256"
-            tar -xOf "velvet-base-$arch.oci.tar" index.json | jq -e --arg arch "$arch" \
-              '[.manifests[] | select(.platform.architecture == $arch and .platform.os == "linux")] | length == 1' >/dev/null
+            # BuildKit wraps the image and its attestation in one image index.
+            index=$(tar -xOf "$archive" index.json | jq -er '.manifests | select(length == 1) | .[0]
+              | select(.mediaType == "application/vnd.oci.image.index.v1+json") | .digest')
+            tar -xOf "$archive" "blobs/sha256/${index#sha256:}" | jq -e --arg arch "$arch" \
+              '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | length == 1' >/dev/null
           done
       - name: Push the images and their multi-architecture index
         env:
