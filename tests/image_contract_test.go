@@ -16,7 +16,7 @@ func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 	if !regexp.MustCompile(`^gcr\.io/distroless/cc-debian13@sha256:[0-9a-f]{64}$`).MatchString(base) {
 		t.Errorf("runtime-os is %q, want gcr.io/distroless/cc-debian13 pinned by digest", base)
 	}
-	debian := "debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+	debian := "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
 	for stage, want := range map[string]string{
 		"runtime-libraries": debian,
 		"base-rootfs":       "runtime-os",

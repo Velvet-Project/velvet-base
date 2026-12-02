@@ -19,7 +19,7 @@ FROM media-download-${TARGETARCH} AS media-download
 
 # Checks the extracted binaries against the lock, not only the archive. xz-utils, only for tar -J,
 # cannot change what ships: the stage exports just the checked binaries and the GPL text.
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS media
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS media
 ARG TARGETARCH
 COPY --from=media-download /ffmpeg.tar.xz /tmp/ffmpeg.tar.xz
 RUN apt-get update && apt-get install -y --no-install-recommends xz-utils && \
@@ -38,7 +38,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends xz-utils && \
 
 # FFmpeg's vendored license texts (media/NOTICE.md): every file must match SHA256SUMS and no
 # unlisted file may be present. Installed read-only.
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS ffmpeg-licenses
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS ffmpeg-licenses
 COPY media/licenses /tmp/ffmpeg-licenses
 RUN cd /tmp/ffmpeg-licenses && \
     sha256sum --check --strict --quiet SHA256SUMS && \
@@ -60,7 +60,7 @@ ADD --checksum=sha256:76f41c06cefc91d57e0b7d366b7a91b8420ec77939326491795f9fb26a
 ADD --checksum=sha256:92867a0f8c09d81419102a61713e9f98dfd2af3fc9c91c6f4fb6d0c784c8e442 \
     https://github.com/intel/vpl-gpu-rt/archive/refs/tags/intel-onevpl-26.3.5.tar.gz /vpl-gpu-rt.tar.gz
 
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS intel-media-amd64
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS intel-media-amd64
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build meson pkgconf python3 libdrm-dev bzip2 && \
     rm -rf /var/lib/apt/lists/*
@@ -70,7 +70,7 @@ COPY media/intel-media-stack.cdx.json /tmp/intel-media-stack.cdx.json
 COPY scripts/build-intel-media.sh /usr/local/bin/build-intel-media
 RUN build-intel-media /tmp/intel-media-stack.lock.json /tmp/intel-media-stack.cdx.json /tmp/intel-media-sources /out
 
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS intel-media-arm64
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS intel-media-arm64
 RUN mkdir /out
 
 FROM intel-media-${TARGETARCH} AS intel-media
@@ -81,7 +81,7 @@ FROM gcr.io/distroless/cc-debian13@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6
 # The GPU runtimes FFmpeg opens and their Debian closure (scripts/runtime-rootfs.sh collect). The
 # Intel tree is copied in so its libraries' Debian dependencies are collected too. Copied packages
 # get Debian's current fixes on each build; distroless's own change only with its digest.
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS runtime-libraries
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime-libraries
 ARG TARGETARCH
 COPY --from=runtime-os /var/lib/dpkg/status.d /tmp/base-status.d
 COPY --from=intel-media /out/ /
@@ -102,7 +102,7 @@ COPY LICENSE /usr/share/licenses/velvet-base/AGPL-3.0-only.txt
 
 # The rootfs has no shell, so Debian checks it at /rootfs and runs its binaries in a chroot
 # (scripts/runtime-rootfs.sh check).
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS base-check
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base-check
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends binutils jq && rm -rf /var/lib/apt/lists/*
 COPY --from=base-rootfs / /rootfs
