@@ -1,0 +1,54 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Weekly update pull requests, never merged automatically. Media archives (media/*.lock.json) are updated by hand.",
+  "extends": ["config:recommended", "docker:pinDigests", "helpers:pinGitHubActionDigests"],
+  "gitAuthor": "Velvet Project <velvet-project@users.noreply.github.com>",
+  "platformCommit": "disabled",
+  "semanticCommits": "enabled",
+  "automerge": false,
+  "timezone": "Etc/UTC",
+  "schedule": ["* 0-6 * * 1"],
+  "prHourlyLimit": 0,
+  "prConcurrentLimit": 6,
+  "minimumReleaseAge": "3 days",
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "schedule": ["at any time"],
+    "minimumReleaseAge": null,
+    "labels": ["security"]
+  },
+  "labels": ["dependencies"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Digest-pinned images in scripts and workflow steps outside an image: or FROM line",
+      "managerFilePatterns": ["/(^|/)[^/]+\\.sh$/", "/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "(?<depName>[a-z0-9][a-z0-9._/-]*[a-z0-9]):(?<currentValue>[A-Za-z0-9][A-Za-z0-9._-]*)@(?<currentDigest>sha256:[a-f0-9]{64})",
+        "(?<depName>[a-z0-9][a-z0-9._/-]*[a-z0-9])@(?<currentDigest>sha256:[a-f0-9]{64}) # [a-z0-9._/-]+:(?<currentValue>[A-Za-z0-9][A-Za-z0-9._-]*)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "One pull request for all image digest refreshes",
+      "matchUpdateTypes": ["digest", "pinDigest"],
+      "matchDatasources": ["docker"],
+      "groupName": "image digests"
+    },
+    {
+      "description": "One pull request for workflow action updates below a major",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "workflow actions"
+    },
+    {
+      "description": "Go modules below a major, together",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "go modules"
+    }
+  ],
+  "postUpdateOptions": ["gomodTidy"]
+}
