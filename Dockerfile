@@ -136,6 +136,7 @@ RUN ffmpeg=/usr/local/bin/ffmpeg && \
     "$ffmpeg" -hide_banner -encoders > /tmp/ffmpeg-encoders && \
     "$ffmpeg" -hide_banner -decoders > /tmp/ffmpeg-decoders && \
     "$ffmpeg" -hide_banner -filters > /tmp/ffmpeg-filters && \
+    "$ffmpeg" -hide_banner -bsfs > /tmp/ffmpeg-bsfs && \
     "$ffmpeg" -hide_banner -hwaccels > /tmp/ffmpeg-hwaccels && \
     "$ffmpeg" -hide_banner -devices > /tmp/ffmpeg-devices && \
     grep -q '^ffmpeg version n8.1.3-27-g8dca1586f4' /tmp/ffmpeg-version && \
@@ -160,6 +161,9 @@ RUN ffmpeg=/usr/local/bin/ffmpeg && \
     for filter in alimiter pan aformat scale zscale tonemap hwupload hwdownload scale_vaapi scale_cuda ${gpufilters}; do \
       grep -q " ${filter} " /tmp/ffmpeg-filters || exit 1; \
     done && \
+    for bsf in dovi_rpu filter_units; do \
+      grep -qx "${bsf}" /tmp/ffmpeg-bsfs || exit 1; \
+    done && \
     for hwaccel in ${hwaccels}; do \
       grep -qx "${hwaccel}" /tmp/ffmpeg-hwaccels || exit 1; \
     done && \
@@ -167,7 +171,7 @@ RUN ffmpeg=/usr/local/bin/ffmpeg && \
       grep -q " ${encoder} " /tmp/ffmpeg-encoders || exit 1; \
     done && \
     rm /tmp/ffmpeg-version /tmp/ffmpeg-buildconf /tmp/ffmpeg-encoders /tmp/ffmpeg-decoders \
-      /tmp/ffmpeg-filters /tmp/ffmpeg-hwaccels /tmp/ffmpeg-devices && \
+      /tmp/ffmpeg-filters /tmp/ffmpeg-bsfs /tmp/ffmpeg-hwaccels /tmp/ffmpeg-devices && \
     "$ffmpeg" -hide_banner -v error -f lavfi -i color=c=black:s=32x32:r=1:d=1 \
       -c:v libx264 -pix_fmt yuv420p -f mp4 /tmp/encoder-smoke.mp4 && \
     /usr/local/bin/ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
