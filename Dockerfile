@@ -76,7 +76,7 @@ RUN mkdir /out
 FROM intel-media-${TARGETARCH} AS intel-media
 
 # Distroless, pinned by its multi-architecture index digest.
-FROM gcr.io/distroless/cc-debian13@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6c773bed0cd8bde506fca3a5c44 AS runtime-os
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a AS runtime-os
 
 # The GPU runtimes FFmpeg opens and their Debian closure (scripts/runtime-rootfs.sh collect). The
 # Intel tree is copied in so its libraries' Debian dependencies are collected too. Copied packages
