@@ -40,6 +40,11 @@ func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 	_, libraries := dockerfileStage(t, dockerfile, "runtime-libraries")
 	_, rootfs := dockerfileStage(t, dockerfile, "base-rootfs")
 	_, check := dockerfileStage(t, dockerfile, "base-check")
+	for _, stage := range []string{"base-rootfs", "media-download", "intel-media-sources"} {
+		if strings.Contains(dockerfile, "COPY --from="+stage+" ") {
+			t.Errorf("%s must be mounted for the build, not duplicated in a layer", stage)
+		}
+	}
 	_, final := dockerfileStage(t, dockerfile, "velvet-base")
 	for _, fragment := range []struct{ stage, body, text string }{
 		{"runtime-libraries", libraries, "COPY --from=runtime-os /var/lib/dpkg/status.d /tmp/base-status.d"},
@@ -47,10 +52,11 @@ func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 		{"base-rootfs", rootfs, "COPY --from=runtime-libraries /out/ /"},
 		{"base-rootfs", rootfs, "COPY --from=media /opt/velvet-media/bin /opt/velvet-media/bin"},
 		{"base-rootfs", rootfs, "COPY media/ffmpeg.lock.json /usr/share/velvet/ffmpeg.lock.json"},
-		{"base-check", check, "COPY --from=base-rootfs / /rootfs"},
-		{"base-check", check, "RUN runtime-rootfs check /rootfs /out"},
+		{"media", dockerfile, "--mount=type=bind,from=media-download,source=/ffmpeg.tar.xz,target=/tmp/ffmpeg.tar.xz"},
+		{"base-check", check, "--mount=type=bind,from=base-rootfs,target=/rootfs,rw"},
+		{"base-check", check, "runtime-rootfs check /rootfs /out"},
 		{"base-check", check, `exec chroot --userspec=65532:65532 /rootfs /opt/velvet-media/bin/%s`},
-		{"base-check", check, "RUN ffmpeg=/usr/local/bin/ffmpeg"},
+		{"base-check", check, "ffmpeg=/usr/local/bin/ffmpeg"},
 		{"base-check", check, `"$ffmpeg" -hide_banner -buildconf > /tmp/ffmpeg-buildconf`},
 		{"base-check", check, "/usr/bin/nice -n 19 /usr/bin/ionice -c 3 -t /opt/velvet-media/bin/ffmpeg"},
 		{"velvet-base", final, "COPY --from=base-check /out/ /"},
@@ -76,8 +82,7 @@ func TestBaseImageIsDistrolessAndChecked(t *testing.T) {
 		`[ -f "$notice" ] || { echo "$0: $package has no $notice" >&2; exit 1; }`,
 		"apt-get upgrade -y --no-install-recommends",
 		// Intel's stack is built from source; Debian's GPU packages are Mesa's alone.
-		`amd64) gpu="mesa-va-drivers" ;;`,
-		`arm64) gpu="mesa-va-drivers" ;;`,
+		`amd64|arm64) gpu="mesa-va-drivers" ;;`,
 		"dpkg-query -W -f '${Package}=${Version}\\n' \"$package\"",
 		`>"$out/usr/share/velvet/runtime-packages.txt"`,
 		// LIBVA_DRIVERS_PATH is one directory: Mesa's drivers linked in, iHD beside them.

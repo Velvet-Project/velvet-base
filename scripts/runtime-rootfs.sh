@@ -22,15 +22,14 @@ triplet=$(uname -m)-linux-gnu
 
 # Mesa comes from Debian. Debian's Intel packages must never ship beside the source-built stack.
 case "${TARGETARCH:-}" in
-amd64) gpu="mesa-va-drivers" ;;
-arm64) gpu="mesa-va-drivers" ;;
+amd64|arm64) gpu="mesa-va-drivers" ;;
 *) echo "$0: no GPU runtime list for TARGETARCH=${TARGETARCH:-}" >&2; exit 1 ;;
 esac
 debian_forbidden="intel-media-va-driver intel-media-va-driver-non-free libigdgmm12 libva2 libva-drm2 libmfx-gen1.2"
 built=/opt/velvet-media
 
 is_elf() {
-	[ -f "$1" ] && [ ! -L "$1" ] && [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 7f454c46 ]
+	[ -f "$1" ] && [ ! -L "$1" ] && [ "$(od -An -N4 -tx1 <"$1")" = " 7f 45 4c 46" ]
 }
 
 resolved_libraries() {

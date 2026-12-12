@@ -165,7 +165,7 @@ func TestIntelMediaSBOMMatchesTheLock(t *testing.T) {
 	_, amd64 := dockerfileStage(t, dockerfile, "intel-media-amd64")
 	for _, text := range []string{
 		"COPY media/intel-media-stack.cdx.json /tmp/intel-media-stack.cdx.json",
-		"RUN build-intel-media /tmp/intel-media-stack.lock.json /tmp/intel-media-stack.cdx.json /tmp/intel-media-sources /out",
+		"build-intel-media /tmp/intel-media-stack.lock.json /tmp/intel-media-stack.cdx.json /tmp/intel-media-sources /out",
 	} {
 		if !strings.Contains(amd64, text) {
 			t.Errorf("stage intel-media-amd64 is missing %q", text)

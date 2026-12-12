@@ -87,7 +87,8 @@ func TestIntelMediaStackIsPinnedFreeAndNoticed(t *testing.T) {
 	_, rootfs := dockerfileStage(t, dockerfile, "base-rootfs")
 	_, check := dockerfileStage(t, dockerfile, "base-check")
 	for _, fragment := range []struct{ stage, body, text string }{
-		{"intel-media-amd64", amd64, "RUN build-intel-media /tmp/intel-media-stack.lock.json /tmp/intel-media-stack.cdx.json /tmp/intel-media-sources /out"},
+		{"intel-media-amd64", amd64, "--mount=type=bind,from=intel-media-sources,target=/tmp/intel-media-sources"},
+		{"intel-media-amd64", amd64, "build-intel-media /tmp/intel-media-stack.lock.json /tmp/intel-media-stack.cdx.json /tmp/intel-media-sources /out"},
 		{"intel-media-arm64", arm64, "RUN mkdir /out"},
 		{"runtime-libraries", libraries, "COPY --from=intel-media /out/ /"},
 		{"base-rootfs", rootfs, "COPY --from=intel-media /out/ /"},

@@ -21,8 +21,8 @@ FROM media-download-${TARGETARCH} AS media-download
 # cannot change what ships: the stage exports just the checked binaries and the GPL text.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS media
 ARG TARGETARCH
-COPY --from=media-download /ffmpeg.tar.xz /tmp/ffmpeg.tar.xz
-RUN apt-get update && apt-get install -y --no-install-recommends xz-utils && \
+RUN --mount=type=bind,from=media-download,source=/ffmpeg.tar.xz,target=/tmp/ffmpeg.tar.xz \
+    apt-get update && apt-get install -y --no-install-recommends xz-utils && \
     rm -rf /var/lib/apt/lists/* && \
     mkdir -p /tmp/ffmpeg /opt/velvet-media/bin /out/licenses && \
     tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=1 && \
@@ -34,7 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends xz-utils && \
     printf '%s  %s\n%s  %s\n' "$ffmpeg_sha" /tmp/ffmpeg/bin/ffmpeg "$ffprobe_sha" /tmp/ffmpeg/bin/ffprobe | sha256sum -c - && \
     install -m 0755 /tmp/ffmpeg/bin/ffmpeg /tmp/ffmpeg/bin/ffprobe /opt/velvet-media/bin/ && \
     cp /tmp/ffmpeg/LICENSE.txt /out/licenses/FFmpeg-COPYING.GPLv3 && \
-    rm -rf /tmp/ffmpeg /tmp/ffmpeg.tar.xz
+    rm -rf /tmp/ffmpeg
 
 # FFmpeg's vendored license texts (media/NOTICE.md): every file must match SHA256SUMS and no
 # unlisted file may be present. Installed read-only.
@@ -64,11 +64,11 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build meson pkgconf python3 libdrm-dev bzip2 && \
     rm -rf /var/lib/apt/lists/*
-COPY --from=intel-media-sources / /tmp/intel-media-sources/
 COPY media/intel-media-stack.lock.json /tmp/intel-media-stack.lock.json
 COPY media/intel-media-stack.cdx.json /tmp/intel-media-stack.cdx.json
 COPY scripts/build-intel-media.sh /usr/local/bin/build-intel-media
-RUN build-intel-media /tmp/intel-media-stack.lock.json /tmp/intel-media-stack.cdx.json /tmp/intel-media-sources /out
+RUN --mount=type=bind,from=intel-media-sources,target=/tmp/intel-media-sources \
+    build-intel-media /tmp/intel-media-stack.lock.json /tmp/intel-media-stack.cdx.json /tmp/intel-media-sources /out
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS intel-media-arm64
 RUN mkdir /out
@@ -105,78 +105,81 @@ COPY LICENSE /usr/share/licenses/velvet-base/AGPL-3.0-only.txt
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base-check
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends binutils jq && rm -rf /var/lib/apt/lists/*
-COPY --from=base-rootfs / /rootfs
 COPY scripts/runtime-rootfs.sh /usr/local/bin/runtime-rootfs
-RUN runtime-rootfs check /rootfs /out && \
-    for tool in ffmpeg ffprobe; do \
-      printf '#!/bin/sh\nexec chroot --userspec=65532:65532 /rootfs /opt/velvet-media/bin/%s "$@"\n' "$tool" > "/usr/local/bin/$tool" && \
-      chmod 0755 "/usr/local/bin/$tool"; \
-    done && \
-    chroot --userspec=65532:65532 /rootfs /usr/bin/nice -n 19 /usr/bin/ionice -c 3 -t /opt/velvet-media/bin/ffmpeg -hide_banner -version | \
-      grep -q '^ffmpeg version '
+# ldconfig and the encode smoke test need scratch writes. Only /out persists.
+RUN --mount=type=bind,from=base-rootfs,target=/rootfs,rw <<'CHECK'
+set -eu
+runtime-rootfs check /rootfs /out
+for tool in ffmpeg ffprobe; do
+  printf '#!/bin/sh\nexec chroot --userspec=65532:65532 /rootfs /opt/velvet-media/bin/%s "$@"\n' "$tool" > "/usr/local/bin/$tool"
+  chmod 0755 "/usr/local/bin/$tool";
+done
+chroot --userspec=65532:65532 /rootfs /usr/bin/nice -n 19 /usr/bin/ionice -c 3 -t /opt/velvet-media/bin/ffmpeg -hide_banner -version | \
+  grep -q '^ffmpeg version '
 # FFmpeg's static libva (ffmpeg.lock.json, libva f052e984: VA-API 1.25) probes
 # __vaDriverInit_1_<minor> from its own minor down. Raise ffmpeg_va_minor with that libva, never
 # to suit a driver.
-RUN if [ "${TARGETARCH}" = amd64 ]; then \
-      ffmpeg_va_minor=25 && \
-      ihd=/rootfs/opt/velvet-media/dri/iHD_drv_video.so && \
-      strings -a "$ihd" | grep -q -F 'Intel iHD driver for Intel(R) Gen Graphics - 26.3.5' && \
-      minors=$(readelf --dyn-syms --wide "$ihd" | sed -n -E 's/.* __vaDriverInit_1_([0-9]+)(@.*)?$/\1/p') && \
-      usable= && \
-      for minor in $minors; do if [ "$minor" -le "$ffmpeg_va_minor" ]; then usable=$minor; fi; done && \
-      { [ -n "$usable" ] || { echo "iHD exports __vaDriverInit_1_{$(echo $minors)}, none at or below FFmpeg's libva 1.$ffmpeg_va_minor" >&2; exit 1; }; } && \
-      readelf --dyn-syms --wide /rootfs/opt/velvet-media/lib/libmfx-gen.so.1.2 | grep -q -E ' MFXInitialize(@|$)'; \
-    fi
+if [ "${TARGETARCH}" = amd64 ]; then
+  ffmpeg_va_minor=25
+  ihd=/rootfs/opt/velvet-media/dri/iHD_drv_video.so
+  strings -a "$ihd" | grep -q -F 'Intel iHD driver for Intel(R) Gen Graphics - 26.3.5'
+  minors=$(readelf --dyn-syms --wide "$ihd" | sed -n -E 's/.* __vaDriverInit_1_([0-9]+)(@.*)?$/\1/p')
+  usable=
+  for minor in $minors; do if [ "$minor" -le "$ffmpeg_va_minor" ]; then usable=$minor; fi; done
+  { [ -n "$usable" ] || { echo "iHD exports __vaDriverInit_1_{$(echo $minors)}, none at or below FFmpeg's libva 1.$ffmpeg_va_minor" >&2; exit 1; }; }
+  readelf --dyn-syms --wide /rootfs/opt/velvet-media/lib/libmfx-gen.so.1.2 | grep -q -E ' MFXInitialize(@|$)';
+fi
 # Checks the shipped FFmpeg as user 65532: version, no nonfree parts (the lock's nonfreeCheck.absent)
 # and what Velvet uses. Listings go to files and must exit 0, so a failing ffmpeg cannot pass an
 # absence check. Both spellings and derived names (scale_npp) are checked.
-RUN ffmpeg=/usr/local/bin/ffmpeg && \
-    "$ffmpeg" -hide_banner -version > /tmp/ffmpeg-version && \
-    "$ffmpeg" -hide_banner -buildconf > /tmp/ffmpeg-buildconf && \
-    "$ffmpeg" -hide_banner -encoders > /tmp/ffmpeg-encoders && \
-    "$ffmpeg" -hide_banner -decoders > /tmp/ffmpeg-decoders && \
-    "$ffmpeg" -hide_banner -filters > /tmp/ffmpeg-filters && \
-    "$ffmpeg" -hide_banner -bsfs > /tmp/ffmpeg-bsfs && \
-    "$ffmpeg" -hide_banner -hwaccels > /tmp/ffmpeg-hwaccels && \
-    "$ffmpeg" -hide_banner -devices > /tmp/ffmpeg-devices && \
-    grep -q '^ffmpeg version n8.1.3-27-g8dca1586f4' /tmp/ffmpeg-version && \
-    grep -q -- '--enable-gpl' /tmp/ffmpeg-buildconf && \
-    grep -q -- '--disable-libfdk-aac' /tmp/ffmpeg-buildconf && \
-    for flag in --enable-nonfree --enable-libfdk-aac --enable-decklink --enable-libtls --enable-libnpp --enable-cuda-nvcc; do \
-      ! grep -q -- "${flag}" /tmp/ffmpeg-buildconf || exit 1; \
-    done && \
-    for name in libfdk_aac libfdk-aac decklink libtls libnpp cuda-nvcc cuda_nvcc; do \
-      ! grep -q -i -F -- "${name}" /tmp/ffmpeg-encoders /tmp/ffmpeg-decoders /tmp/ffmpeg-filters /tmp/ffmpeg-devices /tmp/ffmpeg-hwaccels || exit 1; \
-    done && \
-    ! grep -q -i -E 'fdk|decklink|libtls|_npp|cuda_nvcc' /tmp/ffmpeg-encoders /tmp/ffmpeg-decoders /tmp/ffmpeg-filters /tmp/ffmpeg-devices && \
-    ! grep -q 'libfdk_aac' /tmp/ffmpeg-encoders /tmp/ffmpeg-decoders && \
-    grep -q ' png ' /tmp/ffmpeg-decoders && \
-    grep -q ' libdav1d ' /tmp/ffmpeg-decoders && \
-    grep -q ' mjpeg ' /tmp/ffmpeg-encoders && \
-    grep -q ' libx264 ' /tmp/ffmpeg-encoders && \
-    case "${TARGETARCH}" in \
-      amd64) hwaccels="vaapi qsv cuda"; encoders="h264_vaapi h264_qsv h264_nvenc"; gpufilters="vpp_qsv scale_qsv" ;; \
-      *) hwaccels="vaapi cuda"; encoders="h264_vaapi h264_nvenc h264_v4l2m2m"; gpufilters="" ;; \
-    esac && \
-    for filter in alimiter pan aformat scale zscale tonemap hwupload hwdownload scale_vaapi scale_cuda ${gpufilters}; do \
-      grep -q " ${filter} " /tmp/ffmpeg-filters || exit 1; \
-    done && \
-    for bsf in dovi_rpu filter_units; do \
-      grep -qx "${bsf}" /tmp/ffmpeg-bsfs || exit 1; \
-    done && \
-    for hwaccel in ${hwaccels}; do \
-      grep -qx "${hwaccel}" /tmp/ffmpeg-hwaccels || exit 1; \
-    done && \
-    for encoder in ${encoders}; do \
-      grep -q " ${encoder} " /tmp/ffmpeg-encoders || exit 1; \
-    done && \
-    rm /tmp/ffmpeg-version /tmp/ffmpeg-buildconf /tmp/ffmpeg-encoders /tmp/ffmpeg-decoders \
-      /tmp/ffmpeg-filters /tmp/ffmpeg-bsfs /tmp/ffmpeg-hwaccels /tmp/ffmpeg-devices && \
-    "$ffmpeg" -hide_banner -v error -f lavfi -i color=c=black:s=32x32:r=1:d=1 \
-      -c:v libx264 -pix_fmt yuv420p -f mp4 /tmp/encoder-smoke.mp4 && \
-    /usr/local/bin/ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
-      -of default=nw=1:nk=1 /tmp/encoder-smoke.mp4 | grep -qx h264 && \
-    rm /rootfs/tmp/encoder-smoke.mp4
+ffmpeg=/usr/local/bin/ffmpeg
+"$ffmpeg" -hide_banner -version > /tmp/ffmpeg-version
+"$ffmpeg" -hide_banner -buildconf > /tmp/ffmpeg-buildconf
+"$ffmpeg" -hide_banner -encoders > /tmp/ffmpeg-encoders
+"$ffmpeg" -hide_banner -decoders > /tmp/ffmpeg-decoders
+"$ffmpeg" -hide_banner -filters > /tmp/ffmpeg-filters
+"$ffmpeg" -hide_banner -bsfs > /tmp/ffmpeg-bsfs
+"$ffmpeg" -hide_banner -hwaccels > /tmp/ffmpeg-hwaccels
+"$ffmpeg" -hide_banner -devices > /tmp/ffmpeg-devices
+grep -q '^ffmpeg version n8.1.3-27-g8dca1586f4' /tmp/ffmpeg-version
+grep -q -- '--enable-gpl' /tmp/ffmpeg-buildconf
+grep -q -- '--disable-libfdk-aac' /tmp/ffmpeg-buildconf
+for flag in --enable-nonfree --enable-libfdk-aac --enable-decklink --enable-libtls --enable-libnpp --enable-cuda-nvcc; do
+  ! grep -q -- "${flag}" /tmp/ffmpeg-buildconf || exit 1;
+done
+for name in libfdk_aac libfdk-aac decklink libtls libnpp cuda-nvcc cuda_nvcc; do
+  ! grep -q -i -F -- "${name}" /tmp/ffmpeg-encoders /tmp/ffmpeg-decoders /tmp/ffmpeg-filters /tmp/ffmpeg-devices /tmp/ffmpeg-hwaccels || exit 1;
+done
+! grep -q -i -E 'fdk|decklink|libtls|_npp|cuda_nvcc' /tmp/ffmpeg-encoders /tmp/ffmpeg-decoders /tmp/ffmpeg-filters /tmp/ffmpeg-devices || exit 1
+! grep -q 'libfdk_aac' /tmp/ffmpeg-encoders /tmp/ffmpeg-decoders || exit 1
+grep -q ' png ' /tmp/ffmpeg-decoders
+grep -q ' libdav1d ' /tmp/ffmpeg-decoders
+grep -q ' mjpeg ' /tmp/ffmpeg-encoders
+grep -q ' libx264 ' /tmp/ffmpeg-encoders
+case "${TARGETARCH}" in
+  amd64) hwaccels="vaapi qsv cuda"; encoders="h264_vaapi h264_qsv h264_nvenc"; gpufilters="vpp_qsv scale_qsv" ;;
+  *) hwaccels="vaapi cuda"; encoders="h264_vaapi h264_nvenc h264_v4l2m2m"; gpufilters="" ;;
+esac
+for filter in alimiter pan aformat scale zscale tonemap hwupload hwdownload scale_vaapi scale_cuda ${gpufilters}; do
+  grep -q " ${filter} " /tmp/ffmpeg-filters || exit 1;
+done
+for bsf in dovi_rpu filter_units; do
+  grep -qx "${bsf}" /tmp/ffmpeg-bsfs || exit 1;
+done
+for hwaccel in ${hwaccels}; do
+  grep -qx "${hwaccel}" /tmp/ffmpeg-hwaccels || exit 1;
+done
+for encoder in ${encoders}; do
+  grep -q " ${encoder} " /tmp/ffmpeg-encoders || exit 1;
+done
+rm /tmp/ffmpeg-version /tmp/ffmpeg-buildconf /tmp/ffmpeg-encoders /tmp/ffmpeg-decoders \
+  /tmp/ffmpeg-filters /tmp/ffmpeg-bsfs /tmp/ffmpeg-hwaccels /tmp/ffmpeg-devices
+"$ffmpeg" -hide_banner -v error -f lavfi -i color=c=black:s=32x32:r=1:d=1 \
+  -c:v libx264 -pix_fmt yuv420p -f mp4 /tmp/encoder-smoke.mp4
+/usr/local/bin/ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
+  -of default=nw=1:nk=1 /tmp/encoder-smoke.mp4 | grep -qx h264
+rm /rootfs/tmp/encoder-smoke.mp4
+CHECK
 
 # Copying base-check's output makes every build of this stage run its checks.
 FROM base-rootfs AS velvet-base

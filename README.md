@@ -33,6 +33,10 @@ there is no shell or package manager, every copied package carries its notice, a
 FFmpeg, run as user 65532, matches the lock, has no nonfree parts, offers every codec, filter and
 hardware path Velvet uses, and encodes and reads back an H.264 file.
 
+The build mounts the downloaded archives and the assembled filesystem directly from their
+stages. The check gets a temporary writable view for the linker cache and the encode test.
+Only the cache and the dependency report are copied back into the final image.
+
 ## Tags
 
 The publish workflow pushes one linux/amd64 and linux/arm64 index with SBOM and provenance
